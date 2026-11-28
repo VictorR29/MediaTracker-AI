@@ -34,7 +34,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     genre: 'All',
     trope: 'All',
     sortBy: 'updated',
-    onlyFavorites: false
+    onlyFavorites: false,
+    airingOnly: false
   },
   isRestoring: false,
   loadError: null,
@@ -138,6 +139,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
     if (filters.trope !== 'All') {
       filtered = filtered.filter(i => getTropes(i).some(t => t.toLowerCase() === filters.trope.toLowerCase()));
+    }
+    if (filters.airingOnly) {
+      filtered = filtered.filter(i =>
+        i.aiData.anilist?.airing?.isAiring === true ||
+        i.aiData.anilist?.sequel?.status === 'RELEASING'
+      );
     }
     if (filters.onlyFavorites) {
       filtered = filtered.filter(i => i.trackingData.is_favorite);

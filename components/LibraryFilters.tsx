@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, ArrowUpDown, Tags, Filter, X, Check, Star, LayoutGrid, GalleryVerticalEnd } from 'lucide-react';
+import { Search, ArrowUpDown, Tags, Filter, X, Check, Star, LayoutGrid, GalleryVerticalEnd, Radio } from 'lucide-react';
 import { RATING_OPTIONS } from '../types';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 
@@ -14,6 +14,7 @@ export interface FilterState {
   trope: string;
   sortBy: 'updated' | 'title' | 'progress';
   onlyFavorites: boolean;
+  airingOnly: boolean;
 }
 
 interface LibraryFiltersProps {
@@ -42,7 +43,8 @@ export const LibraryFilters: React.FC<LibraryFiltersProps> = ({ filters, onChang
       filters.rating !== 'All',
       filters.genre !== 'All',
       filters.trope !== 'All',
-      filters.onlyFavorites
+      filters.onlyFavorites,
+      filters.airingOnly
   ].filter(Boolean).length;
 
   return (
@@ -139,6 +141,19 @@ export const LibraryFilters: React.FC<LibraryFiltersProps> = ({ filters, onChang
                     <option value="Descartado">Descartado</option>
                     <option value="Planeado / Pendiente">Planeado / Pendiente</option>
                 </select>
+                <button
+                    onClick={() => handleChange('airingOnly', !filters.airingOnly)}
+                    aria-pressed={filters.airingOnly}
+                    title="Ver solo anime en emisión"
+                    className={`mt-1.5 w-full flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider ring-1 transition-colors ${
+                        filters.airingOnly
+                            ? 'bg-emerald-500/20 ring-emerald-500 text-emerald-400'
+                            : 'bg-zinc-800/50 ring-white/[0.06] text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300'
+                    }`}
+                >
+                    <Radio className="w-3 h-3" />
+                    En emisión
+                </button>
                 </div>
 
                 {/* Genre */}
@@ -278,6 +293,18 @@ export const LibraryFilters: React.FC<LibraryFiltersProps> = ({ filters, onChang
               <option value="Descartado">Descartado</option>
               <option value="Planeado / Pendiente">Planeado / Pendiente</option>
             </select>
+            <button
+              onClick={() => handleChange('airingOnly', !filters.airingOnly)}
+              aria-pressed={filters.airingOnly}
+              className={`mt-2 w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-bold ring-1 transition-colors ${
+                filters.airingOnly
+                  ? 'bg-emerald-500/20 ring-emerald-500 text-emerald-400'
+                  : 'bg-zinc-800 ring-white/[0.06] text-zinc-400'
+              }`}
+            >
+              <Radio className="w-4 h-4" />
+              Solo anime en emisión
+            </button>
           </div>
 
           {/* Género */}

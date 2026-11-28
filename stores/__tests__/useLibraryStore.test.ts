@@ -40,11 +40,63 @@ const mockTropeItem: MediaItem = {
   },
 };
 
+const mockAiringItem: MediaItem = {
+  ...mockItem,
+  id: 'test-airing',
+  aiData: {
+    ...mockItem.aiData,
+    title: 'Airing Anime',
+    anilist: {
+      id: 1,
+      matchedTitle: 'Airing Anime',
+      matchedBy: 'manual',
+      confidence: 'manual',
+      resolvedAt: 1000,
+      airing: { status: 'RELEASING', isAiring: true, fetchedAt: 1000 },
+    },
+  },
+};
+
+const mockSequelItem: MediaItem = {
+  ...mockItem,
+  id: 'test-sequel',
+  aiData: {
+    ...mockItem.aiData,
+    title: 'Sequel Anime',
+    anilist: {
+      id: 2,
+      matchedTitle: 'Sequel Anime',
+      matchedBy: 'manual',
+      confidence: 'manual',
+      resolvedAt: 1000,
+      airing: { status: 'FINISHED', isAiring: false, fetchedAt: 1000 },
+      sequel: { id: 3, title: 'Sequel Anime 2', status: 'RELEASING' },
+    },
+  },
+};
+
+const mockFinishedItem: MediaItem = {
+  ...mockItem,
+  id: 'test-finished',
+  aiData: {
+    ...mockItem.aiData,
+    title: 'Finished Anime',
+    anilist: {
+      id: 4,
+      matchedTitle: 'Finished Anime',
+      matchedBy: 'manual',
+      confidence: 'manual',
+      resolvedAt: 1000,
+      airing: { status: 'FINISHED', isAiring: false, fetchedAt: 1000 },
+    },
+  },
+};
+
 describe('useLibraryStore', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
-    useLibraryStore.setState({ library: [], loadError: null, filters: { query: '', type: 'All', status: 'All', rating: 'All', genre: 'All', trope: 'All', sortBy: 'updated', onlyFavorites: false } });
+    useLibraryStore.setState({ library: [], loadError: null, filters: { query: '', type: 'All', status: 'All', rating: 'All', genre: 'All', trope: 'All', sortBy: 'updated', onlyFavorites: false, airingOnly: false } });
   });
 
   it('starts with empty library', () => {
@@ -97,20 +149,20 @@ describe('useLibraryStore', () => {
   });
 
   it('getDisplayedLibrary filters by type', () => {
-    useLibraryStore.setState({ library: [mockItem], filters: { query: '', type: 'Anime', status: 'All', rating: 'All', genre: 'All', trope: 'All', sortBy: 'updated', onlyFavorites: false } });
+    useLibraryStore.setState({ library: [mockItem], filters: { query: '', type: 'Anime', status: 'All', rating: 'All', genre: 'All', trope: 'All', sortBy: 'updated', onlyFavorites: false, airingOnly: false } });
     const displayed = useLibraryStore.getState().getDisplayedLibrary('library');
     expect(displayed).toHaveLength(1);
   });
 
   it('getDisplayedLibrary excludes non-matching type', () => {
-    useLibraryStore.setState({ library: [mockItem], filters: { query: '', type: 'Manga', status: 'All', rating: 'All', genre: 'All', trope: 'All', sortBy: 'updated', onlyFavorites: false } });
+    useLibraryStore.setState({ library: [mockItem], filters: { query: '', type: 'Manga', status: 'All', rating: 'All', genre: 'All', trope: 'All', sortBy: 'updated', onlyFavorites: false, airingOnly: false } });
     const displayed = useLibraryStore.getState().getDisplayedLibrary('library');
     expect(displayed).toHaveLength(0);
   });
 
   it('getDisplayedLibrary filters by favorites', () => {
     const favItem = { ...mockItem, id: 'fav-1', trackingData: { ...mockItem.trackingData, is_favorite: true } };
-    useLibraryStore.setState({ library: [mockItem, favItem], filters: { query: '', type: 'All', status: 'All', rating: 'All', genre: 'All', trope: 'All', sortBy: 'updated', onlyFavorites: true } });
+    useLibraryStore.setState({ library: [mockItem, favItem], filters: { query: '', type: 'All', status: 'All', rating: 'All', genre: 'All', trope: 'All', sortBy: 'updated', onlyFavorites: true, airingOnly: false } });
     const displayed = useLibraryStore.getState().getDisplayedLibrary('library');
     expect(displayed).toHaveLength(1);
     expect(displayed[0].id).toBe('fav-1');
@@ -142,7 +194,7 @@ describe('useLibraryStore', () => {
   it('getDisplayedLibrary filters by trope', () => {
     useLibraryStore.setState({
       library: [mockItem, mockTropeItem],
-      filters: { query: '', type: 'All', status: 'All', rating: 'All', genre: 'All', trope: 'isekai', sortBy: 'updated', onlyFavorites: false },
+      filters: { query: '', type: 'All', status: 'All', rating: 'All', genre: 'All', trope: 'isekai', sortBy: 'updated', onlyFavorites: false, airingOnly: false },
     });
 
     const displayed = useLibraryStore.getState().getDisplayedLibrary('library');
@@ -154,7 +206,49 @@ describe('useLibraryStore', () => {
   it('getDisplayedLibrary genre filter ignores trope values', () => {
     useLibraryStore.setState({
       library: [mockItem, mockTropeItem],
-      filters: { query: '', type: 'All', status: 'All', rating: 'All', genre: 'isekai', trope: 'All', sortBy: 'updated', onlyFavorites: false },
+      filters: { query: '', type: 'All', status: 'All', rating: 'All', genre: 'isekai', trope: 'All', sortBy: 'updated', onlyFavorites: false, airingOnly: false },
+    });
+
+    expect(useLibraryStore.getState().getDisplayedLibrary('library')).toHaveLength(0);
+  });
+
+  it('getDisplayedLibrary airing filter keeps items whose AniList entry is airing', () => {
+    useLibraryStore.setState({
+      library: [mockItem, mockAiringItem],
+      filters: { query: '', type: 'All', status: 'All', rating: 'All', genre: 'All', trope: 'All', sortBy: 'updated', onlyFavorites: false, airingOnly: true },
+    });
+
+    const displayed = useLibraryStore.getState().getDisplayedLibrary('library');
+
+    expect(displayed).toHaveLength(1);
+    expect(displayed[0].id).toBe('test-airing');
+  });
+
+  it('getDisplayedLibrary airing filter keeps items whose sequel is releasing', () => {
+    useLibraryStore.setState({
+      library: [mockItem, mockSequelItem],
+      filters: { query: '', type: 'All', status: 'All', rating: 'All', genre: 'All', trope: 'All', sortBy: 'updated', onlyFavorites: false, airingOnly: true },
+    });
+
+    const displayed = useLibraryStore.getState().getDisplayedLibrary('library');
+
+    expect(displayed).toHaveLength(1);
+    expect(displayed[0].id).toBe('test-sequel');
+  });
+
+  it('getDisplayedLibrary airing filter drops items without AniList data', () => {
+    useLibraryStore.setState({
+      library: [mockItem],
+      filters: { query: '', type: 'All', status: 'All', rating: 'All', genre: 'All', trope: 'All', sortBy: 'updated', onlyFavorites: false, airingOnly: true },
+    });
+
+    expect(useLibraryStore.getState().getDisplayedLibrary('library')).toHaveLength(0);
+  });
+
+  it('getDisplayedLibrary airing filter drops finished items with no releasing sequel', () => {
+    useLibraryStore.setState({
+      library: [mockFinishedItem],
+      filters: { query: '', type: 'All', status: 'All', rating: 'All', genre: 'All', trope: 'All', sortBy: 'updated', onlyFavorites: false, airingOnly: true },
     });
 
     expect(useLibraryStore.getState().getDisplayedLibrary('library')).toHaveLength(0);
