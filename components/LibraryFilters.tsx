@@ -144,7 +144,7 @@ export const LibraryFilters: React.FC<LibraryFiltersProps> = ({ filters, onChang
                 <button
                     onClick={() => handleChange('airingOnly', !filters.airingOnly)}
                     aria-pressed={filters.airingOnly}
-                    title="Ver solo anime en emisión"
+                    title="Ver solo obras en curso"
                     className={`mt-1.5 w-full flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider ring-1 transition-colors ${
                         filters.airingOnly
                             ? 'bg-emerald-500/20 ring-emerald-500 text-emerald-400'
@@ -152,7 +152,7 @@ export const LibraryFilters: React.FC<LibraryFiltersProps> = ({ filters, onChang
                     }`}
                 >
                     <Radio className="w-3 h-3" />
-                    En emisión
+                    En curso
                 </button>
                 </div>
 
@@ -303,7 +303,7 @@ export const LibraryFilters: React.FC<LibraryFiltersProps> = ({ filters, onChang
               }`}
             >
               <Radio className="w-4 h-4" />
-              Solo anime en emisión
+              Solo obras en curso
             </button>
           </div>
 
