@@ -36,9 +36,12 @@ const getPlaceholder = (title: string) =>
 const isValidSource = (src?: string) =>
   src && (src.startsWith('http') || src.startsWith('data:'));
 
-// Shared IntersectionObserver — one instance for ALL cards
+// Shared IntersectionObserver — one instance for ALL cards.
+// A card registers twice (entrance animation + image load), so each element owns
+// a set of callbacks. With a single slot the second registration overwrote the
+// first, and every card past the first N never left opacity-0.
 let sharedObserver: IntersectionObserver | null = null;
-const observerCallbacks = new Map<Element, () => void>();
+const observerCallbacks = new Map<Element, Set<() => void>>();
 
 const getSharedObserver = () => {
   if (sharedObserver) return sharedObserver;
@@ -46,11 +49,11 @@ const getSharedObserver = () => {
     (entries) => {
       for (const entry of entries) {
         if (entry.isIntersecting) {
-          const cb = observerCallbacks.get(entry.target);
-          if (cb) {
-            cb();
+          const callbacks = observerCallbacks.get(entry.target);
+          if (callbacks) {
             observerCallbacks.delete(entry.target);
             sharedObserver!.unobserve(entry.target);
+            callbacks.forEach(cb => cb());
           }
         }
       }
@@ -58,6 +61,25 @@ const getSharedObserver = () => {
     { rootMargin: '200px' }
   );
   return sharedObserver;
+};
+
+// Registers a one-shot callback for an element and returns its disposer.
+const observeOnce = (el: Element, cb: () => void) => {
+  const callbacks = observerCallbacks.get(el) ?? new Set<() => void>();
+  callbacks.add(cb);
+  observerCallbacks.set(el, callbacks);
+  const observer = getSharedObserver();
+  observer.observe(el);
+
+  return () => {
+    const current = observerCallbacks.get(el);
+    if (!current) return;
+    current.delete(cb);
+    if (current.size === 0) {
+      observerCallbacks.delete(el);
+      observer.unobserve(el);
+    }
+  };
 };
 
 // Colour extraction runs for every card that has no real primaryColor. Persisting
@@ -132,17 +154,9 @@ export const CompactMediaCard: React.FC<CompactMediaCardProps> = React.memo(({ i
   // For cards beyond first N: use IntersectionObserver for entrance
   React.useEffect(() => {
     if (useMountStagger) return;
-    const observer = getSharedObserver();
-    if (cardRef.current) {
-      observerCallbacks.set(cardRef.current, () => setShowEntrance(true));
-      observer.observe(cardRef.current);
-    }
-    return () => {
-      if (cardRef.current) {
-        observerCallbacks.delete(cardRef.current);
-        observer.unobserve(cardRef.current);
-      }
-    };
+    const el = cardRef.current;
+    if (!el) return;
+    return observeOnce(el, () => setShowEntrance(true));
   }, [useMountStagger]);
 
   // A "real" primaryColor means Gemini assigned a unique color.
@@ -223,16 +237,10 @@ export const CompactMediaCard: React.FC<CompactMediaCardProps> = React.memo(({ i
   useEffect(() => {
     const el = cardRef.current;
     if (!el) return;
-    const observer = getSharedObserver();
-    observerCallbacks.set(el, () => {
+    return observeOnce(el, () => {
       setIsVisible(true);
       setImgSrc(actualImageSource);
     });
-    observer.observe(el);
-    return () => {
-      observerCallbacks.delete(el);
-      observer.unobserve(el);
-    };
   }, [actualImageSource]);
 
   const handleImageError = () => {
@@ -283,7 +291,9 @@ return (
   '--card-rgb': dynamicRgb,
         contentVisibility: 'auto',
         containIntrinsicSize: 'auto 300px',
-        animationDelay: showEntrance ? `${Math.min(staggerIndex, 12) * 60}ms` : undefined,
+        // Only the cards that cascade on mount carry the delay; the ones revealed
+        // by the observer must not wait for a stagger slot they do not use.
+        animationDelay: showEntrance && useMountStagger ? `${Math.min(staggerIndex, 12) * 60}ms` : undefined,
   boxShadow: isHovered
     ? `0 0 40px rgba(${dynamicRgb}, 0.70), 0 0 80px rgba(${dynamicRgb}, 0.30), 0 0 120px rgba(${dynamicRgb}, 0.10)`
     : `0 0 30px rgba(${dynamicRgb}, 0.50), 0 0 60px rgba(${dynamicRgb}, 0.25), 0 0 100px rgba(${dynamicRgb}, 0.08)`,
