@@ -43,6 +43,9 @@ const ImmersiveViewInner: React.FC<ImmersiveViewProps> = ({
   const isDraggingRef = useRef(false);
   const busyRef = useRef(false);
   const cardRectRef = useRef<DOMRect | null>(null);
+  // Where the current gesture started. A click is emitted after a swipe too, so
+  // the click alone cannot tell a tap from the release of a drag.
+  const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
 
   // One source of truth for the gesture: the card, its rotation and its opacity
   // all derive from the same vertical offset instead of three imperative writes.
@@ -258,14 +261,21 @@ const ImmersiveViewInner: React.FC<ImmersiveViewProps> = ({
             // fraction of the finger reads as lag, not as physics.
             drag={prefersReducedMotion ? false : 'y'}
             dragMomentum={false}
+            onPointerDown={(e) => { pointerStartRef.current = { x: e.clientX, y: e.clientY }; }}
             onDragStart={() => { isDraggingRef.current = true; }}
             onDragEnd={handleDragEnd}
             onPointerEnter={handlePointerEnter}
             onPointerMove={handlePointerMove}
             onPointerLeave={handlePointerLeave}
-            // `onTap`, not `onClick`: the tap gesture is already cancelled once a
-            // drag starts, so a swipe never opens the info sheet.
-            onTap={() => { if (!isEndCard) setIsInfoOpen(true); }}
+            // A click follows every pointerup, the release of a swipe included.
+            // Comparing it against where the gesture started is what keeps the
+            // synopsis of the *next* card from opening by itself.
+            onClick={(e) => {
+              const start = pointerStartRef.current;
+              pointerStartRef.current = null;
+              if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) return;
+              if (!isEndCard) setIsInfoOpen(true);
+            }}
           >
             {isEndCard ? (
               <EndCard

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import React from 'react';
-import { render, act } from '@testing-library/react';
+import { render, act, fireEvent } from '@testing-library/react';
 import { ImmersiveView } from '../ImmersiveView';
 import { ErrorBoundary } from '../../ErrorBoundary';
 import type { DeckCard } from '../types';
@@ -61,6 +61,13 @@ const clickNext = async (): Promise<void> => {
 
 const counter = (): string | undefined => document.body.textContent?.match(/\d+ \/ \d+/)?.[0];
 
+/** The active card is the only node carrying `transform-style-3d`. */
+const cardEl = (): HTMLElement => document.querySelector('[class*="transform-style-3d"]') as HTMLElement;
+
+/** `InfoSheet` is always mounted; open state is the translate class. */
+const sheetIsOpen = (): boolean =>
+  !!document.querySelector('[class*="rounded-t-[2rem]"]')?.className.includes('translate-y-0');
+
 describe('ImmersiveView deck navigation', () => {
   it('advances exactly one card per step instead of leaving the range', async () => {
     const cards = [card(1), card(2), card(3)];
@@ -98,5 +105,41 @@ describe('ImmersiveView deck navigation', () => {
     // No positional counter on the end card, and no crash screen either.
     expect(counter()).toBeUndefined();
     expect(document.body.textContent).not.toContain('Algo salió mal');
+  });
+
+  it('opens the synopsis on a tap', async () => {
+    render(
+      <ErrorBoundary>
+        <Host cards={[card(1), card(2)]} />
+      </ErrorBoundary>,
+    );
+
+    expect(sheetIsOpen()).toBe(false);
+
+    await act(async () => {
+      fireEvent.pointerDown(cardEl(), { clientX: 100, clientY: 300 });
+      fireEvent.click(cardEl(), { clientX: 100, clientY: 301 });
+    });
+
+    expect(sheetIsOpen()).toBe(true);
+  });
+
+  it('ignores the click a swipe emits in place of a tap', async () => {
+    render(
+      <ErrorBoundary>
+        <Host cards={[card(1), card(2)]} />
+      </ErrorBoundary>,
+    );
+
+    // A swipe drags the card far from where the gesture started, and the browser
+    // still emits a click afterwards. That click used to open the synopsis of the
+    // card the swipe had just revealed.
+    await act(async () => {
+      fireEvent.pointerDown(cardEl(), { clientX: 100, clientY: 400 });
+      fireEvent.pointerUp(cardEl(), { clientX: 100, clientY: 200 });
+      fireEvent.click(cardEl(), { clientX: 100, clientY: 200 });
+    });
+
+    expect(sheetIsOpen()).toBe(false);
   });
 });
