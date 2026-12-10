@@ -56,7 +56,7 @@ const ImmersiveViewInner: React.FC<ImmersiveViewProps> = ({
   const tiltX = useSpring(tiltRawX, { stiffness: 280, damping: 28 });
   const tiltY = useSpring(tiltRawY, { stiffness: 280, damping: 28 });
 
-  const isEndCard = recommendations.length > 0 && currentIndex === recommendations.length;
+  const isEndCard = recommendations.length > 0 && currentIndex >= recommendations.length;
   const currentCard = recommendations[currentIndex];
   const isAniListCard = currentCard?.kind === 'anilist';
   // A Serie card hydrated by TVmaze carries an id, so it can be added in one
@@ -67,16 +67,22 @@ const ImmersiveViewInner: React.FC<ImmersiveViewProps> = ({
   const isAniListDeck = recommendations.some(card => card.kind === 'anilist');
   const cardColors = currentCard ? getColorData(currentCard.title) : { bg: 'from-zinc-700 to-zinc-800', shadow: '#000000' };
 
-  const commitSwipe = useCallback(async (direction: -1 | 1) => {
+  /**
+   * `step` is the index delta: +1 advances, -1 goes back. It is deliberately not
+   * a swipe direction — the exit path is the opposite of the step, because the
+   * next card leaves upwards, so deriving both from one signed number is how
+   * `next` turned into `index - 1`.
+   */
+  const commitSwipe = useCallback(async (step: 1 | -1) => {
     if (busyRef.current) return;
     busyRef.current = true;
 
     if (prefersReducedMotion) {
-      onSetCurrentIndex(prev => prev + direction);
+      onSetCurrentIndex(prev => prev + step);
     } else {
       // The card leaves along the path the finger already traced.
-      await animate(dragY, direction * 900, { duration: 0.32, ease: [0.32, 0.72, 0, 1] });
-      onSetCurrentIndex(prev => prev + direction);
+      await animate(dragY, step > 0 ? -900 : 900, { duration: 0.32, ease: [0.32, 0.72, 0, 1] });
+      onSetCurrentIndex(prev => prev + step);
     }
 
     setIsInfoOpen(false);
@@ -92,12 +98,12 @@ const ImmersiveViewInner: React.FC<ImmersiveViewProps> = ({
 
   const handleNext = useCallback(() => {
     if (currentIndex >= recommendations.length) return;
-    void commitSwipe(-1);
+    void commitSwipe(1);
   }, [commitSwipe, currentIndex, recommendations.length]);
 
   const handlePrev = useCallback(() => {
     if (currentIndex <= 0) return;
-    void commitSwipe(1);
+    void commitSwipe(-1);
   }, [commitSwipe, currentIndex]);
 
   const snapBack = () => {
@@ -124,14 +130,14 @@ const ImmersiveViewInner: React.FC<ImmersiveViewProps> = ({
 
     if (intent < 0) {
       if (isEndCard) { snapBack(); return; }
-      void commitSwipe(-1);
+      void commitSwipe(1);
       return;
     }
 
     // Downwards is first a back gesture: an open sheet closes before the deck moves.
     if (isInfoOpen) { setIsInfoOpen(false); snapBack(); return; }
     if (currentIndex === 0) { snapBack(); return; }
-    void commitSwipe(1);
+    void commitSwipe(-1);
   };
 
   // The rect is measured once per hover, not on every pointer move: reading
@@ -269,7 +275,7 @@ const ImmersiveViewInner: React.FC<ImmersiveViewProps> = ({
                 loadMoreLabel={isAniListDeck ? 'Ver más' : undefined}
                 canLoadMore={isAniListDeck ? !isExhausted : true}
               />
-            ) : (
+            ) : currentCard ? (
               <div className="absolute inset-0 rounded-[calc(2rem-0.375rem)] overflow-hidden bg-[#18181B]">
                 {currentCard.kind === 'anilist' ? (
                   <AniListCard card={currentCard} />
@@ -293,7 +299,7 @@ const ImmersiveViewInner: React.FC<ImmersiveViewProps> = ({
                 </div>
                 )}
               </div>
-            )}
+            ) : null}
           </motion.div>
 
             {/* Desktop Navigation Arrows */}
