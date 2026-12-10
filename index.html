@@ -19,30 +19,32 @@
   <script type="module" src="./index.tsx"></script>
   <script>
     if ('serviceWorker' in navigator) {
-      const isDev = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+      // The dev server injects its HMR client; a built page never has it. The
+      // hostname cannot tell them apart, and treating every local run as dev
+      // made the worker impossible to test against a production build.
+      const isDevServer = Boolean(document.querySelector('script[src*="@vite/client"]'));
 
       window.addEventListener('load', () => {
-        if (isDev) {
-          // Dev mode: unregister any existing SW to prevent cache conflicts with Vite HMR
+        if (isDevServer) {
+          // A worker in dev fights HMR and can serve a stale bundle, so dev
+          // always runs with none registered.
           navigator.serviceWorker.getRegistrations().then(registrations => {
-            registrations.forEach(reg => reg.unregister());
-            if (registrations.length > 0) {
-              console.log('SW unregistered in dev mode, reloading...');
-              window.location.reload();
-            }
+            if (registrations.length === 0) return;
+            Promise.all(registrations.map(registration => registration.unregister()))
+              .then(() => window.location.reload());
           });
         } else {
-          // Production: register SW normally
-          navigator.serviceWorker.register('./sw.js')
-            .then(registration => {
-              console.log('SW registered: ', registration);
-            })
-            .catch(registrationError => {
-              console.log('SW registration failed: ', registrationError);
-            });
+          // A page that was already controlled and then gets a new worker is
+          // still running the previous build, so one reload picks the new one up.
+          // The first install has no previous controller and must not reload.
+          const hadController = Boolean(navigator.serviceWorker.controller);
 
           navigator.serviceWorker.addEventListener('controllerchange', () => {
-            window.location.reload();
+            if (hadController) window.location.reload();
+          });
+
+          navigator.serviceWorker.register('./sw.js').catch(error => {
+            console.log('SW registration failed: ', error);
           });
         }
       });
