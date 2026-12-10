@@ -1,21 +1,22 @@
 /*
  * MediaTracker AI service worker.
  *
- * Scope of the deal: this worker is responsible for making the app shell and its
- * own static assets available offline. It is NOT allowed to change what happens
- * to a request the app makes to a server.
+ * Scope of the deal: this worker makes the app shell, its own static assets and
+ * the cover art available offline. It is NOT allowed to change what happens to
+ * a request the app makes to a server.
  *
- * That boundary is enforced in `handleFetch`: only same-origin GET requests are
- * touched, and every one of them is app-owned. The AniList GraphQL call, the
- * TVmaze lookups, the Gemini requests through @google/genai and every cover
- * image are cross-origin, so they are handed back to the browser untouched. A
- * POST is never cached because it is never intercepted at all.
+ * That boundary is enforced in `handleFetch`: a non-GET is never intercepted,
+ * and of the cross-origin traffic only image requests to the known cover hosts
+ * are touched. The AniList GraphQL call, the TVmaze lookups and the Gemini
+ * requests through @google/genai are neither cached nor rewritten, and a
+ * cross-origin image from any other host is left alone too.
  */
 
-const VERSION = 'v18';
+const VERSION = 'v19';
 
 const SHELL_CACHE = `mediatracker-shell-${VERSION}`;
 const ASSET_CACHE = `mediatracker-assets-${VERSION}`;
+const IMAGE_CACHE = `mediatracker-covers-${VERSION}`;
 
 /*
  * Enough to boot the app with no network. The hashed bundles under /assets are
@@ -34,7 +35,7 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  const keep = new Set([SHELL_CACHE, ASSET_CACHE]);
+  const keep = new Set([SHELL_CACHE, ASSET_CACHE, IMAGE_CACHE]);
 
   event.waitUntil(
     caches
@@ -78,6 +79,64 @@ const putIn = (cacheName, request, response, max) => {
     .catch(() => {});
 };
 
+/*
+ * Cover art is the only cross-origin thing worth keeping: without it the
+ * library is a grid of empty boxes as soon as the phone loses signal.
+ *
+ * The list is an allowlist of the hosts the app actually gets art from, not a
+ * general rule, so no third party starts getting mirrored because it happens to
+ * serve an image.
+ */
+const COVER_HOSTS = ['anilist.co', 'tvmaze.com', 'img2mw.xyz', 'manhwaweb.com'];
+
+const isCoverUrl = (url) =>
+  COVER_HOSTS.some((domain) => url.hostname === domain || url.hostname.endsWith(`.${domain}`));
+
+/** Covers are small on average, but a library is not: 120 is roughly 15MB. */
+const MAX_IMAGES = 120;
+
+/*
+ * Hosts that refused a CORS fetch. Kept for the lifetime of the worker: once a
+ * host says no, asking again on every cover would double the requests for good.
+ */
+const hostsWithoutCors = new Set();
+
+/*
+ * Asks for the cover in CORS mode on purpose. An opaque response is padded
+ * heavily against the storage quota, so a few hundred covers stored opaquely
+ * can cost more quota than the rest of the origin put together. A host that
+ * does not allow CORS is served exactly as the page asked for it, just not
+ * cached.
+ */
+const fetchCover = async (request, url) => {
+  if (!hostsWithoutCors.has(url.hostname)) {
+    try {
+      const response = await fetch(url.href, { mode: 'cors', credentials: 'omit' });
+      if (response.ok) return response;
+    } catch {
+      // Fall through to the plain request below.
+    }
+    hostsWithoutCors.add(url.hostname);
+  }
+
+  return fetch(request);
+};
+
+const cacheFirstCover = async (request, url) => {
+  const cached = await caches.match(request, { cacheName: IMAGE_CACHE });
+  if (cached) return cached;
+
+  const response = await fetchCover(request, url);
+
+  // Only a readable response is stored: an opaque one has no status to check
+  // and would sit in the quota at a cost the bytes do not justify.
+  if (response.ok && response.type !== 'opaque') {
+    putIn(IMAGE_CACHE, request, response.clone(), MAX_IMAGES);
+  }
+
+  return response;
+};
+
 const networkFirstShell = async (event) => {
   try {
     const response = await fetch(event.request);
@@ -113,9 +172,14 @@ const handleFetch = (event) => {
 
   const url = new URL(request.url);
 
-  // Cross-origin is out of scope by design: AniList, TVmaze, Gemini and the
-  // cover CDNs must behave exactly as they do without this worker.
-  if (url.origin !== self.location.origin) return;
+  // Cross-origin is out of scope by design: AniList, TVmaze and Gemini calls
+  // must behave exactly as they do without this worker. The single exception is
+  // cover art, which is fetched as an image and only ever read back as one.
+  if (url.origin !== self.location.origin) {
+    if (request.destination !== 'image' || !isCoverUrl(url)) return;
+    event.respondWith(cacheFirstCover(request, url));
+    return;
+  }
 
   // Navigating to a route: fresh copy when the network answers, cached shell
   // when it does not. Network first is what makes a new deploy visible.
