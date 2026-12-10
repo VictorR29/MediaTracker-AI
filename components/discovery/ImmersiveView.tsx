@@ -1,4 +1,6 @@
-import React, { useRef, useMemo, useEffect } from 'react';
+import React, { useRef, useMemo, useEffect, useLayoutEffect, useCallback } from 'react';
+import { motion, animate, useMotionValue, useSpring, useTransform, useReducedMotion } from 'framer-motion';
+import type { PanInfo } from 'framer-motion';
 import { getColorData } from './constants';
 import { formatCardMeta } from './deck';
 import type { AiDeckCard, AniListDeckCard, DeckCard } from './types';
@@ -33,11 +35,26 @@ const ImmersiveViewInner: React.FC<ImmersiveViewProps> = ({
   onGoBack,
 }) => {
   const [isInfoOpen, setIsInfoOpen] = React.useState(false);
-  const [swipeDirection, setSwipeDirection] = React.useState<'up' | 'down' | null>(null);
   const [isAdding, setIsAdding] = React.useState(false);
 
+  const prefersReducedMotion = useReducedMotion();
+
   const cardRef = useRef<HTMLDivElement>(null);
-  const touchStartY = useRef<number>(0);
+  const isDraggingRef = useRef(false);
+  const busyRef = useRef(false);
+  const cardRectRef = useRef<DOMRect | null>(null);
+
+  // One source of truth for the gesture: the card, its rotation and its opacity
+  // all derive from the same vertical offset instead of three imperative writes.
+  const dragY = useMotionValue(0);
+  const cardRotate = useTransform(dragY, [-600, 0, 600], [12, 0, -12]);
+  const cardOpacity = useTransform(dragY, [-900, -600, 0, 600, 900], [0, 0.6, 1, 0.6, 0]);
+
+  // Pointer tilt stays out of React entirely: no state, no re-render per move.
+  const tiltRawX = useMotionValue(0);
+  const tiltRawY = useMotionValue(0);
+  const tiltX = useSpring(tiltRawX, { stiffness: 280, damping: 28 });
+  const tiltY = useSpring(tiltRawY, { stiffness: 280, damping: 28 });
 
   const isEndCard = recommendations.length > 0 && currentIndex === recommendations.length;
   const currentCard = recommendations[currentIndex];
@@ -50,104 +67,95 @@ const ImmersiveViewInner: React.FC<ImmersiveViewProps> = ({
   const isAniListDeck = recommendations.some(card => card.kind === 'anilist');
   const cardColors = currentCard ? getColorData(currentCard.title) : { bg: 'from-zinc-700 to-zinc-800', shadow: '#000000' };
 
-  // 3D Tilt — Direct DOM manipulation for 60fps
-  const applyTilt = (clientX: number, clientY: number, isActive: boolean) => {
-    if (!cardRef.current) return;
+  const commitSwipe = useCallback(async (direction: -1 | 1) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
 
-    if (!isActive) {
-      cardRef.current.style.transform = 'perspective(1000px) rotateX(0deg) rotateY(0deg) scale(1)';
+    if (prefersReducedMotion) {
+      onSetCurrentIndex(prev => prev + direction);
+    } else {
+      // The card leaves along the path the finger already traced.
+      await animate(dragY, direction * 900, { duration: 0.32, ease: [0.32, 0.72, 0, 1] });
+      onSetCurrentIndex(prev => prev + direction);
+    }
+
+    setIsInfoOpen(false);
+    busyRef.current = false;
+  }, [onSetCurrentIndex, prefersReducedMotion, dragY]);
+
+  // The offset is reset after the new card has rendered, never before: resetting
+  // it in the same tick as the index change painted the outgoing card back in
+  // the centre while React had not swapped the content yet.
+  useLayoutEffect(() => {
+    dragY.set(0);
+  }, [currentIndex, dragY]);
+
+  const handleNext = useCallback(() => {
+    if (currentIndex >= recommendations.length) return;
+    void commitSwipe(-1);
+  }, [commitSwipe, currentIndex, recommendations.length]);
+
+  const handlePrev = useCallback(() => {
+    if (currentIndex <= 0) return;
+    void commitSwipe(1);
+  }, [commitSwipe, currentIndex]);
+
+  const snapBack = () => {
+    void animate(dragY, 0, { type: 'spring', stiffness: 520, damping: 42 });
+  };
+
+  const handleDragEnd = (_event: unknown, info: PanInfo) => {
+    isDraggingRef.current = false;
+
+    // A drag started while an earlier swipe was still animating must not leave
+    // the card parked at the offset it was released at.
+    if (busyRef.current) { snapBack(); return; }
+
+    const FLICK_VELOCITY = 480;
+    const TRAVEL = 110;
+
+    // A short, fast flick must advance the deck exactly like a long slow pull,
+    // so velocity wins over distance when it is decisive.
+    const decisiveVelocity = Math.abs(info.velocity.y) > FLICK_VELOCITY;
+    const passed = Math.abs(info.offset.y) > TRAVEL || decisiveVelocity;
+    if (!passed) { snapBack(); return; }
+
+    const intent = decisiveVelocity ? info.velocity.y : info.offset.y;
+
+    if (intent < 0) {
+      if (isEndCard) { snapBack(); return; }
+      void commitSwipe(-1);
       return;
     }
 
-    const { left, top, width, height } = cardRef.current.getBoundingClientRect();
-    const x = (clientX - left) / width;
-    const y = (clientY - top) / height;
-
-    const tiltX = (0.5 - y) * 20;
-    const tiltY = (x - 0.5) * 20;
-
-    cardRef.current.style.transform = `perspective(1000px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) scale(1.02)`;
+    // Downwards is first a back gesture: an open sheet closes before the deck moves.
+    if (isInfoOpen) { setIsInfoOpen(false); snapBack(); return; }
+    if (currentIndex === 0) { snapBack(); return; }
+    void commitSwipe(1);
   };
 
-  const handleNext = () => {
-    if (cardRef.current) {
-      cardRef.current.style.transform = '';
-      cardRef.current.style.transition = '';
-    }
-
-    if (currentIndex < recommendations.length) {
-      setSwipeDirection('up');
-      setTimeout(() => {
-        onSetCurrentIndex(prev => prev + 1);
-        setSwipeDirection(null);
-        setIsInfoOpen(false);
-      }, 400);
-    }
+  // The rect is measured once per hover, not on every pointer move: reading
+  // layout inside a move handler was the forced-reflow cost.
+  const handlePointerEnter = () => {
+    if (prefersReducedMotion) return;
+    cardRectRef.current = cardRef.current?.getBoundingClientRect() ?? null;
   };
 
-  const handlePrev = () => {
-    if (cardRef.current) {
-      cardRef.current.style.transform = '';
-      cardRef.current.style.transition = '';
-    }
-
-    if (currentIndex > 0) {
-      setSwipeDirection('down');
-      setTimeout(() => {
-        onSetCurrentIndex(prev => prev - 1);
-        setSwipeDirection(null);
-        setIsInfoOpen(false);
-      }, 400);
-    }
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (prefersReducedMotion || isDraggingRef.current) return;
+    const rect = cardRectRef.current;
+    if (!rect) return;
+    const x = (e.clientX - rect.left) / rect.width;
+    const y = (e.clientY - rect.top) / rect.height;
+    tiltRawX.set((0.5 - y) * 20);
+    tiltRawY.set((x - 0.5) * 20);
   };
 
-  // Event Handlers
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!swipeDirection) {
-      if (cardRef.current) cardRef.current.style.transition = 'transform 0.1s ease-out';
-      applyTilt(e.clientX, e.clientY, true);
-    }
+  const handlePointerLeave = () => {
+    cardRectRef.current = null;
+    tiltRawX.set(0);
+    tiltRawY.set(0);
   };
-
-  const handleMouseLeave = () => {
-    if (cardRef.current) cardRef.current.style.transition = 'transform 0.5s ease-out';
-    applyTilt(0, 0, false);
-  };
-
-  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    touchStartY.current = e.touches[0].clientY;
-    if (cardRef.current) cardRef.current.style.transition = 'none';
-  };
-
-  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (e.touches.length > 0 && !swipeDirection) {
-      applyTilt(e.touches[0].clientX, e.touches[0].clientY, true);
-    }
-  };
-
-  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (cardRef.current) cardRef.current.style.transition = 'transform 0.5s ease-out';
-
-    const touchEndY = e.changedTouches[0].clientY;
-    const diff = touchStartY.current - touchEndY;
-
-    applyTilt(0, 0, false);
-
-    if (diff > 50) {
-      if (!isEndCard) handleNext();
-    } else if (diff < -50) {
-      if (isInfoOpen) setIsInfoOpen(false);
-      else handlePrev();
-    }
-  };
-
-  // Clean up styles when swipe direction changes
-  useEffect(() => {
-    if (swipeDirection && cardRef.current) {
-      cardRef.current.style.transform = '';
-      cardRef.current.style.transition = '';
-    }
-  }, [swipeDirection]);
 
   // Warm the next cover so advancing does not show an empty frame.
   // Preload by URL, not by array identity: a synopsis translation replaces the
@@ -226,29 +234,32 @@ const ImmersiveViewInner: React.FC<ImmersiveViewProps> = ({
         {/* RESULTS STATE */}
         {!isLoading && recommendations.length > 0 && (
           <>
-          {/* Previous Card Ghost (Animation) */}
-          {swipeDirection === 'up' && (
-            <div className="absolute inset-0 bg-[#111113] rounded-[2rem] opacity-0 transform -translate-y-full scale-75 transition-all duration-500 pointer-events-none" style={{ transitionTimingFunction: 'cubic-bezier(0.32, 0.72, 0, 1)' }}></div>
-          )}
-
           {/* ACTIVE CARD — Double-Bezel at Large Scale */}
-          <div
+          <motion.div
             ref={cardRef}
-            className={`relative w-[90%] md:w-[360px] h-full rounded-[2rem] bg-[#111113] p-1.5 ring-1 ring-white/[0.06] transform-style-3d cursor-pointer ${swipeDirection === 'up' ? 'transition-all duration-500 -translate-y-[150%] opacity-0 rotate-12' :
-            swipeDirection === 'down' ? 'transition-all duration-500 translate-y-[150%] opacity-0 -rotate-12' :
-            'opacity-100'
-            }`}
+            className="relative w-[90%] md:w-[360px] h-full rounded-[2rem] bg-[#111113] p-1.5 ring-1 ring-white/[0.06] transform-style-3d cursor-pointer"
             style={{
+              y: dragY,
+              rotate: cardRotate,
+              opacity: cardOpacity,
+              rotateX: tiltX,
+              rotateY: tiltY,
+              transformPerspective: 1000,
               willChange: 'transform',
-              transitionTimingFunction: swipeDirection ? 'cubic-bezier(0.32, 0.72, 0, 1)' : undefined,
-              boxShadow: isEndCard ? 'none' : `0 8px 48px ${cardColors.shadow}33`
+              boxShadow: isEndCard ? 'none' : `0 8px 48px ${cardColors.shadow}33`,
             }}
-            onMouseMove={handleMouseMove}
-            onMouseLeave={handleMouseLeave}
-            onClick={() => !isEndCard && setIsInfoOpen(true)}
-            onTouchStart={handleTouchStart}
-            onTouchMove={handleTouchMove}
-            onTouchEnd={handleTouchEnd}
+            // Free 1:1 follow with no constraints: a rubber band that moves at a
+            // fraction of the finger reads as lag, not as physics.
+            drag={prefersReducedMotion ? false : 'y'}
+            dragMomentum={false}
+            onDragStart={() => { isDraggingRef.current = true; }}
+            onDragEnd={handleDragEnd}
+            onPointerEnter={handlePointerEnter}
+            onPointerMove={handlePointerMove}
+            onPointerLeave={handlePointerLeave}
+            // `onTap`, not `onClick`: the tap gesture is already cancelled once a
+            // drag starts, so a swipe never opens the info sheet.
+            onTap={() => { if (!isEndCard) setIsInfoOpen(true); }}
           >
             {isEndCard ? (
               <EndCard
@@ -283,7 +294,7 @@ const ImmersiveViewInner: React.FC<ImmersiveViewProps> = ({
                 )}
               </div>
             )}
-          </div>
+          </motion.div>
 
             {/* Desktop Navigation Arrows */}
             {!isEndCard && (
@@ -375,9 +386,6 @@ const ImmersiveViewInner: React.FC<ImmersiveViewProps> = ({
         className="absolute inset-0 z-40 md:hidden"
         style={{ touchAction: 'none' }}
         onClick={() => !isLoading && recommendations.length > 0 && !isEndCard && !isInfoOpen && setIsInfoOpen(true)}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
       />
       <style>{`
         .perspective-1000 { perspective: 1000px; }

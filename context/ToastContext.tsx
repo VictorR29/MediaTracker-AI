@@ -8,6 +8,7 @@ interface Toast {
   id: string;
   message: string;
   type: ToastType;
+  exiting?: boolean;
 }
 
 interface ToastContextType {
@@ -27,19 +28,23 @@ export const useToast = () => {
 export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [toasts, setToasts] = useState<Toast[]>([]);
 
+  const dismissToast = useCallback((id: string) => {
+    setToasts(prev => prev.map(t => (t.id === id ? { ...t, exiting: true } : t)));
+    // Remove after the exit transition, so the toast leaves instead of vanishing.
+    setTimeout(() => {
+      setToasts(prev => prev.filter(t => t.id !== id));
+    }, 280);
+  }, []);
+
   const showToast = useCallback((message: string, type: ToastType = 'info') => {
     const id = Date.now().toString();
     setToasts((prev) => [...prev, { id, message, type }]);
 
     // Auto dismiss
     setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
+      dismissToast(id);
     }, 4000);
-  }, []);
-
-  const removeToast = (id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  };
+  }, [dismissToast]);
 
   const getIcon = (type: ToastType) => {
     switch (type) {
@@ -72,12 +77,12 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         {toasts.map((toast) => (
           <div
             key={toast.id}
-            className={`pointer-events-auto flex items-start gap-3 p-4 rounded-xl border backdrop-blur-md shadow-2xl animate-slide-in-right transition-all ${getStyles(toast.type)}`}
+            className={`pointer-events-auto flex items-start gap-3 p-4 rounded-xl border backdrop-blur-md shadow-2xl ${getStyles(toast.type)} ${toast.exiting ? 'translate-x-full opacity-0 transition-all duration-300 motion-reduce:transition-none' : 'animate-slide-in-right'}`}
           >
             <div className="flex-shrink-0 mt-0.5">{getIcon(toast.type)}</div>
             <p className="text-sm text-white font-medium flex-grow leading-tight">{toast.message}</p>
             <button 
-              onClick={() => removeToast(toast.id)}
+              onClick={() => dismissToast(toast.id)}
               className="text-zinc-400 hover:text-white transition-colors"
             >
               <X className="w-4 h-4" />
