@@ -1,4 +1,4 @@
-import React, { useCallback, useState, useMemo } from 'react';
+import React, { useCallback, useState, useMemo, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Camera, Crown, Shuffle, ArrowRight } from 'lucide-react';
 import { MediaItem } from '../../types';
@@ -90,7 +90,7 @@ export const TopCharacters: React.FC<TopCharactersProps> = ({ library }) => {
     return ['Todos', ...Array.from(genreSet).sort()];
   }, [library]);
 
-  const baseCharacters: CharacterEntry[] = library
+  const baseCharacters: CharacterEntry[] = useMemo(() => library
     .filter(item => {
       const chars = item.trackingData.favoriteCharacters;
       return chars && chars.length > 0 && chars[0]?.name;
@@ -101,7 +101,7 @@ export const TopCharacters: React.FC<TopCharactersProps> = ({ library }) => {
       coverImage: item.aiData.coverImage,
       primaryColor: item.aiData.primaryColor,
       character: item.trackingData.favoriteCharacters[0],
-    }));
+    })), [library]);
 
   const shuffleArray = <T,>(arr: T[]): T[] => {
     const a = [...arr];
@@ -126,6 +126,21 @@ export const TopCharacters: React.FC<TopCharactersProps> = ({ library }) => {
   // Split into two rows
   const row1 = useMemo(() => characters.filter((_, i) => i % 2 === 0), [characters]);
   const row2 = useMemo(() => characters.filter((_, i) => i % 2 === 1), [characters]);
+
+  const railsRef = useRef<HTMLDivElement>(null);
+  const [railsVisible, setRailsVisible] = useState(true);
+
+  // Two infinite marquees kept animating off-screen and in background tabs.
+  useEffect(() => {
+    const el = railsRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setRailsVisible(entry.isIntersecting),
+      { rootMargin: '160px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const handleShuffle = () => {
     setShuffledChars(shuffleArray(baseCharacters));
@@ -245,7 +260,7 @@ export const TopCharacters: React.FC<TopCharactersProps> = ({ library }) => {
               <p className="text-zinc-500 text-xs">No hay personajes en este género</p>
             </div>
           ) : (
-            <div className="space-y-3 overflow-hidden">
+            <div className="space-y-3 overflow-hidden" ref={railsRef}>
               {/* Row 1 — scrolls right */}
               {row1.length > 0 && (
                 <div className="overflow-hidden">
@@ -253,6 +268,7 @@ export const TopCharacters: React.FC<TopCharactersProps> = ({ library }) => {
                     className="marquee-row flex gap-3 w-max"
                     style={{
                       animation: `marquee-right ${getDuration(row1.length)}s linear infinite`,
+                      animationPlayState: railsVisible ? 'running' : 'paused',
                     }}
                   >
                     {[...row1, ...row1].map((entry, idx) => (
@@ -274,6 +290,7 @@ export const TopCharacters: React.FC<TopCharactersProps> = ({ library }) => {
                     className="marquee-row flex gap-3 w-max"
                     style={{
                       animation: `marquee-left ${getDuration(row2.length)}s linear infinite`,
+                      animationPlayState: railsVisible ? 'running' : 'paused',
                     }}
                   >
                     {[...row2, ...row2].map((entry, idx) => (

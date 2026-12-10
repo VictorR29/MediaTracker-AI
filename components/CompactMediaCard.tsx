@@ -4,6 +4,7 @@ import { MediaItem, RATING_TO_SCORE } from '../types';
 import { Plus, Check, Trash2, Star, FastForward } from 'lucide-react';
 import { extractColorFromImage, vibrify, hexToRgb } from './media-card/colorUtils';
 import { useLibraryStore } from '../stores/useLibraryStore';
+import { saveMediaItem } from '../services/storage';
 import { getTopBanner } from '../utils/topBanner';
 import type { TopBannerKind } from '../utils/topBanner';
 
@@ -57,6 +58,43 @@ const getSharedObserver = () => {
     { rootMargin: '200px' }
   );
   return sharedObserver;
+};
+
+// Colour extraction runs for every card that has no real primaryColor. Persisting
+// each one individually replaced the whole library array, so every completion
+// re-ran the filter/sort/facet pipeline. Collect the results and flush them once.
+const pendingColors = new Map<string, string>();
+let flushHandle: ReturnType<typeof setTimeout> | null = null;
+
+const flushColors = () => {
+  flushHandle = null;
+  if (pendingColors.size === 0) return;
+  const batch = new Map(pendingColors);
+  pendingColors.clear();
+
+  const { library } = useLibraryStore.getState();
+  const changed: MediaItem[] = [];
+  const nextLibrary = library.map((entry) => {
+    const color = batch.get(entry.id);
+    if (!color || entry.aiData.primaryColor === color) return entry;
+    const patched: MediaItem = {
+      ...entry,
+      aiData: { ...entry.aiData, primaryColor: color },
+    };
+    changed.push(patched);
+    return patched;
+  });
+  if (changed.length === 0) return;
+
+  // One array replacement → one render, instead of one per card.
+  useLibraryStore.setState({ library: nextLibrary });
+  void Promise.all(changed.map((entry) => saveMediaItem(entry).catch(() => {})));
+};
+
+const queueColorPersist = (id: string, color: string) => {
+  pendingColors.set(id, color);
+  if (flushHandle) clearTimeout(flushHandle);
+  flushHandle = setTimeout(flushColors, 1200);
 };
 
 export const CompactMediaCard: React.FC<CompactMediaCardProps> = React.memo(({ id, item, onClick, onIncrement, onToggleFavorite, onDelete, isPendingDelete = false, staggerIndex = 0, staggerTrigger = 0, useMountStagger = true }) => {
@@ -167,7 +205,6 @@ export const CompactMediaCard: React.FC<CompactMediaCardProps> = React.memo(({ i
   const [isHovered, setIsHovered] = useState(false);
 
   // Auto-extract color from cover image when no real primaryColor exists
-  const updateItem = useLibraryStore(s => s.updateItem);
   useEffect(() => {
     if (hasRealColor || extractionAttempted.current || !imgSrc) return;
     extractionAttempted.current = true;
@@ -175,11 +212,8 @@ export const CompactMediaCard: React.FC<CompactMediaCardProps> = React.memo(({ i
     extractColorFromImage(imgSrc).then(color => {
       if (!cancelled && color && color !== '#c084fc') {
         setExtractedColor(color);
-        // Persist extracted color so we don't re-extract next time
-        updateItem({
-          ...item,
-          aiData: { ...item.aiData, primaryColor: color }
-        });
+        // Defer the write to the shared batch so the library array is replaced once
+        queueColorPersist(item.id, color);
       }
     }).catch(() => { /* silently fail */ });
     return () => { cancelled = true; };
@@ -249,7 +283,7 @@ return (
   '--card-rgb': dynamicRgb,
         contentVisibility: 'auto',
         containIntrinsicSize: 'auto 300px',
-        animationDelay: showEntrance ? `${staggerIndex * 80}ms` : undefined,
+        animationDelay: showEntrance ? `${Math.min(staggerIndex, 12) * 60}ms` : undefined,
   boxShadow: isHovered
     ? `0 0 40px rgba(${dynamicRgb}, 0.70), 0 0 80px rgba(${dynamicRgb}, 0.30), 0 0 120px rgba(${dynamicRgb}, 0.10)`
     : `0 0 30px rgba(${dynamicRgb}, 0.50), 0 0 60px rgba(${dynamicRgb}, 0.25), 0 0 100px rgba(${dynamicRgb}, 0.08)`,

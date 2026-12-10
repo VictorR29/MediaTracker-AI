@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, ArrowUpDown, Tags, Filter, X, Check, Star, LayoutGrid, GalleryVerticalEnd, Radio } from 'lucide-react';
 import { RATING_OPTIONS } from '../types';
@@ -30,6 +30,31 @@ export const LibraryFilters: React.FC<LibraryFiltersProps> = ({ filters, onChang
   const [isMobileModalOpen, setIsMobileModalOpen] = useState(false);
   const modalRef = useFocusTrap<HTMLDivElement>(isMobileModalOpen, () => setIsMobileModalOpen(false));
 
+  const [queryInput, setQueryInput] = useState(filters.query);
+
+  // Keep the field in sync when the filters are reset/changed from outside.
+  useEffect(() => {
+    setQueryInput(filters.query);
+  }, [filters.query]);
+
+  // The pending write reads the filters through a ref, not the closure: a
+  // different filter changed during the debounce window must not be reverted
+  // by a stale snapshot.
+  const filtersRef = useRef(filters);
+  useEffect(() => {
+    filtersRef.current = filters;
+  }, [filters]);
+
+  // Debounce the write: typing must stay instant, the grid must not re-filter
+  // on every character.
+  useEffect(() => {
+    if (queryInput === filtersRef.current.query) return;
+    const timer = setTimeout(() => {
+      onChange({ ...filtersRef.current, query: queryInput });
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [queryInput, onChange]);
+
   const handleChange = (key: keyof FilterState, value: any) => {
     onChange({ ...filters, [key]: value });
   };
@@ -58,8 +83,8 @@ export const LibraryFilters: React.FC<LibraryFiltersProps> = ({ filters, onChang
                     type="text"
                     placeholder="Filtrar por título..."
                     className="w-full bg-zinc-800/50 backdrop-blur-md ring-1 ring-white/[0.06] rounded-xl pl-10 pr-4 py-3 text-sm text-white focus:ring-2 focus:ring-white/20 focus:ring-white/20 outline-none transition-all placeholder-zinc-500 shadow-sm hover:bg-zinc-800"
-                    value={filters.query}
-                    onChange={(e) => handleChange('query', e.target.value)}
+                    value={queryInput}
+                    onChange={(e) => setQueryInput(e.target.value)}
                     />
                 </div>
                 

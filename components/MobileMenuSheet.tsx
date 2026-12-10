@@ -1,6 +1,7 @@
 
 import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
+import { useShallow } from 'zustand/react/shallow';
 import {
   LogOut, Settings, X
 } from 'lucide-react';
@@ -9,7 +10,13 @@ import { useAuthStore } from '../stores/useAuthStore';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 
 export const MobileMenuSheet: React.FC = () => {
-  const { isMobileMenuOpen, setMobileMenuOpen, setSettingsOpen } = useUIStore();
+  const { isMobileMenuOpen, setMobileMenuOpen, setSettingsOpen } = useUIStore(
+    useShallow(s => ({
+      isMobileMenuOpen: s.isMobileMenuOpen,
+      setMobileMenuOpen: s.setMobileMenuOpen,
+      setSettingsOpen: s.setSettingsOpen,
+    }))
+  );
   const username = useAuthStore(s => s.userProfile?.username);
   const sheetRef = useFocusTrap<HTMLDivElement>(isMobileMenuOpen, () => setMobileMenuOpen(false));
 

@@ -1,5 +1,6 @@
 import React, { Suspense, lazy } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
+import { useShallow } from 'zustand/react/shallow';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { Onboarding } from './Onboarding';
@@ -56,7 +57,15 @@ export const AppRouter: React.FC<AppRouterProps> = ({
   onToggleImmersive,
   onSearchingChange,
 }) => {
-  const { userProfile, isAuthenticated, loading, login, completeOnboarding } = useAuthStore();
+  const { userProfile, isAuthenticated, loading, login, completeOnboarding } = useAuthStore(
+    useShallow(s => ({
+      userProfile: s.userProfile,
+      isAuthenticated: s.isAuthenticated,
+      loading: s.loading,
+      login: s.login,
+      completeOnboarding: s.completeOnboarding,
+    }))
+  );
   const library = useLibraryStore(s => s.library);
   const updateProfile = useAuthStore(s => s.updateProfile);
 

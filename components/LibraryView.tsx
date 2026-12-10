@@ -1,6 +1,7 @@
 import React, { useMemo, useEffect, useRef } from 'react';
 import { Search as SearchIcon } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
+import { useShallow } from 'zustand/react/shallow';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useUIStore } from '../stores/useUIStore';
 import { useAuthStore } from '../stores/useAuthStore';
@@ -31,8 +32,26 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const view = location.pathname === '/wishlist' ? 'upcoming' : 'library';
 
   const userProfile = useAuthStore(s => s.userProfile);
-  const { library, filters, setFilters, getDisplayedLibrary, getAvailableGenres, getAvailableTropes } = useLibraryStore();
-  const { libraryViewMode, toggleLibraryViewMode, libraryScrollY, setLibraryScrollY, lastOpenedItemId, setLastOpenedItemId } = useUIStore();
+  const { library, filters, setFilters, getDisplayedLibrary, getAvailableGenres, getAvailableTropes } = useLibraryStore(
+    useShallow(s => ({
+      library: s.library,
+      filters: s.filters,
+      setFilters: s.setFilters,
+      getDisplayedLibrary: s.getDisplayedLibrary,
+      getAvailableGenres: s.getAvailableGenres,
+      getAvailableTropes: s.getAvailableTropes,
+    }))
+  );
+  // `libraryScrollY` is deliberately not subscribed: the debounced scroll write
+  // would otherwise re-render the whole grid. It is read through getState below.
+  const { libraryViewMode, toggleLibraryViewMode, lastOpenedItemId, setLastOpenedItemId } = useUIStore(
+    useShallow(s => ({
+      libraryViewMode: s.libraryViewMode,
+      toggleLibraryViewMode: s.toggleLibraryViewMode,
+      lastOpenedItemId: s.lastOpenedItemId,
+      setLastOpenedItemId: s.setLastOpenedItemId,
+    }))
+  );
 
   // Restore scroll position on mount (returning from detail view)
   // Uses scrollIntoView on the previously opened card to be resilient
@@ -41,15 +60,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (lastOpenedItemId) {
       const itemId = lastOpenedItemId;
       setLastOpenedItemId(null);
-      setLibraryScrollY(0);
+      // Capture the saved position before resetting it, since the value is no
+      // longer part of this component's subscription.
+      const savedScrollY = useUIStore.getState().libraryScrollY;
+      useUIStore.getState().setLibraryScrollY(0);
       // Wait for the grid to render, then scroll to the card
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           const cardEl = document.getElementById(`card-${itemId}`);
           if (cardEl) {
             cardEl.scrollIntoView({ block: 'center', behavior: 'instant' });
-          } else if (libraryScrollY > 0) {
-            window.scrollTo({ top: libraryScrollY, behavior: 'instant' });
+          } else if (savedScrollY > 0) {
+            window.scrollTo({ top: savedScrollY, behavior: 'instant' });
           }
         });
       });
@@ -62,7 +84,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const handleScroll = () => {
       clearTimeout(scrollSaveTimerRef.current);
       scrollSaveTimerRef.current = setTimeout(() => {
-        setLibraryScrollY(window.scrollY);
+        useUIStore.getState().setLibraryScrollY(window.scrollY);
       }, 300);
     };
     window.addEventListener('scroll', handleScroll, { passive: true });
@@ -70,16 +92,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       window.removeEventListener('scroll', handleScroll);
       clearTimeout(scrollSaveTimerRef.current);
     };
-  }, [setLibraryScrollY]);
+  }, []);
 
   const displayedLibrary = useMemo(() => getDisplayedLibrary(view), [library, filters, view, getDisplayedLibrary]);
   const availableGenres = useMemo(() => getAvailableGenres(), [library, getAvailableGenres]);
   const availableTropes = useMemo(() => getAvailableTropes(), [library, getAvailableTropes]);
 
-  // Trigger stagger re-entrance on filter/view change (mount is handled locally by each card)
+  // Trigger stagger re-entrance on view/filter change (mount is handled locally by each card).
+  // The query text is intentionally excluded: the grid is already re-filtered by the debounced input.
   React.useEffect(() => {
     setStaggerTrigger(t => t + 1);
-  }, [view, filters.query, filters.status, filters.genre, filters.trope, filters.sortBy]);
+  }, [view, filters.status, filters.genre, filters.trope, filters.sortBy]);
 
   return (
     <div>
@@ -100,7 +123,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           onOpenDetail={onOpenDetail}
         />
       ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4 md:gap-6 stagger-children">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4 md:gap-6">
           {displayedLibrary.map((item, index) => (
             <CompactMediaCard
               key={item.id}

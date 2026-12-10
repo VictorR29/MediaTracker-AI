@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { BrowserRouter, useNavigate, useLocation } from 'react-router-dom';
+import { useShallow } from 'zustand/react/shallow';
 import {
   LayoutGrid, Bookmark, PlusCircle, Compass, BarChart2,
   Search as SearchIcon, LogOut, Settings, User, ArrowUp, MoreVertical
@@ -8,7 +9,6 @@ import { useToast } from './context/ToastContext';
 import { MediaItem, parseAccentToRgb } from './types';
 import type { AiDeckCard, AniListDeckCard } from './components/discovery/types';
 import { buildDiscoveryItem, buildSerieItem } from './components/discovery/deck';
-import { saveMediaItem } from './services/storage';
 import { searchMediaInfo } from './services/geminiService';
 import { fetchTvmazeShow, hydrateSerieFromTvmaze } from './services/tvmazeService';
 
@@ -34,8 +34,18 @@ const AppInner: React.FC = () => {
   const location = useLocation();
 
   // Stores
-  const { userProfile, isAuthenticated, init: initAuth } = useAuthStore();
-  const { library, loadLibrary, updateItem, addItem, isRestoring } = useLibraryStore();
+  const { userProfile, isAuthenticated, init: initAuth } = useAuthStore(
+    useShallow(s => ({ userProfile: s.userProfile, isAuthenticated: s.isAuthenticated, init: s.init }))
+  );
+  const { library, loadLibrary, updateItem, addItem, isRestoring } = useLibraryStore(
+    useShallow(s => ({
+      library: s.library,
+      loadLibrary: s.loadLibrary,
+      updateItem: s.updateItem,
+      addItem: s.addItem,
+      isRestoring: s.isRestoring,
+    }))
+  );
 
   // Refresh airing data once per session, after the library is available and
   // batched by id: never one request per work.
@@ -46,7 +56,21 @@ const {
   isSettingsOpen, setSettingsOpen, setImmersiveMode,
   setBottomNavVisible, setShowScrollTop, setLibraryScrollY, setLastOpenedItemId,
   setMobileMenuOpen, lastActiveColor, setLastActiveColor
-} = useUIStore();
+} = useUIStore(useShallow(s => ({
+  isImmersiveMode: s.isImmersiveMode,
+  isBottomNavVisible: s.isBottomNavVisible,
+  showScrollTop: s.showScrollTop,
+  isSettingsOpen: s.isSettingsOpen,
+  setSettingsOpen: s.setSettingsOpen,
+  setImmersiveMode: s.setImmersiveMode,
+  setBottomNavVisible: s.setBottomNavVisible,
+  setShowScrollTop: s.setShowScrollTop,
+  setLibraryScrollY: s.setLibraryScrollY,
+  setLastOpenedItemId: s.setLastOpenedItemId,
+  setMobileMenuOpen: s.setMobileMenuOpen,
+  lastActiveColor: s.lastActiveColor,
+  setLastActiveColor: s.setLastActiveColor,
+})));
   const lastScrollYRef = useRef(0);
 
   // Custom hooks
@@ -76,20 +100,39 @@ const {
 
   // Scroll handling for bottom nav + scroll-top + header visibility (ref-based to avoid re-render per pixel)
   useEffect(() => {
+    let frame = 0;
     const handleScroll = () => {
-      const currentScrollY = window.scrollY;
-      setBottomNavVisible(!(currentScrollY > lastScrollYRef.current && currentScrollY > 100));
-      setShowScrollTop(currentScrollY > 300);
-      // Header: hide on scroll down, show on scroll up (after 100px threshold)
-      if (currentScrollY > 100) {
-        setIsHeaderVisible(currentScrollY < lastScrollYRef.current);
-      } else {
-        setIsHeaderVisible(true);
-      }
-      lastScrollYRef.current = currentScrollY;
+      // Coalesce bursts of scroll events into one read per frame.
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const currentScrollY = window.scrollY;
+        const previousScrollY = lastScrollYRef.current;
+        const ui = useUIStore.getState();
+
+        const nextBottomNavVisible = !(currentScrollY > previousScrollY && currentScrollY > 100);
+        if (nextBottomNavVisible !== ui.isBottomNavVisible) {
+          setBottomNavVisible(nextBottomNavVisible);
+        }
+
+        const nextShowScrollTop = currentScrollY > 300;
+        if (nextShowScrollTop !== ui.showScrollTop) {
+          setShowScrollTop(nextShowScrollTop);
+        }
+
+        // Header: hide on scroll down, show on scroll up (after 100px threshold).
+        // Functional update bails out when the value does not flip.
+        const nextHeaderVisible = currentScrollY > 100 ? currentScrollY < previousScrollY : true;
+        setIsHeaderVisible(prev => (prev === nextHeaderVisible ? prev : nextHeaderVisible));
+
+        lastScrollYRef.current = currentScrollY;
+      });
     };
     window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (frame) cancelAnimationFrame(frame);
+    };
   }, []);
 
   // ─── Navigation helpers ─────────────────────────────────────────
@@ -117,9 +160,10 @@ const handleOpenDetail = useCallback((item: MediaItem) => {
   // ─── CRUD / Actions ────────────────────────────────────────────
 
   const handleUpdateItem = async (updated: MediaItem) => {
-    await saveMediaItem(updated);
+    // The store owns persistence (addItem/updateItem write to IndexedDB), so this
+    // must await them: MediaCard reports "Cambios guardados" only after the write.
     const exists = library.find(i => i.id === updated.id);
-    if (!exists) addItem(updated); else updateItem(updated);
+    if (!exists) await addItem(updated); else await updateItem(updated);
   };
 
   const handleIncrementProgress = useCallback((item: MediaItem) => {
