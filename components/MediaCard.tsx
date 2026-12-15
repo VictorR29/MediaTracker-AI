@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { EditActionBar, AiringBlock, AniListLinkModal, AniListLinkRow, CharacterPickerModal, ManhwaWebLinkModal, ManhwaWebLinkRow, TvmazeLinkModal, TvmazeLinkRow } from './media-card';
 import { resolveAniListScope } from '../services/anilistService';
+import { refreshAniListMedia } from '../services/anilistRefresh';
 import { refreshSerieFromTvmaze } from '../services/tvmazeService';
 import type { TvmazeRefresh } from '../services/tvmazeService';
 import { MANHWAWEB_SITE_BASE } from '../services/manhwawebService';
@@ -244,15 +245,20 @@ export const MediaCard: React.FC<MediaCardProps> = ({
 
   const handleSmartUpdate = async () => {
     const isSerie = aiData.mediaType === 'Serie';
-    // TVmaze needs no key: only the Gemini path may block on a missing API key.
-    if (!isSerie && !apiKey) return showToast("Falta API Key", "error");
+    // AniList and TVmaze need no key: only the Gemini fallback does.
+    const isAniList = resolveAniListScope(localData) !== null;
+    if (!isSerie && !isAniList && !apiKey) return showToast("Falta API Key", "error");
     setIsUpdatingInfo(true);
     try {
-      // The Gemini path has no tracking diff; only the TVmaze refresh can own a
-      // structural field, and only while the user never set one.
+      // AniList covers Anime/Manga/Manhwa for free with no API key. On the
+      // Gemini free tier Google Search grounding is unavailable, so the Gemini
+      // path (Series aside, which uses TVmaze) can no longer report fresh
+      // status; only movies, books and comics still fall back to it.
       const refreshed: TvmazeRefresh = isSerie
         ? await refreshSerieFromTvmaze(aiData, tracking)
-        : await updateMediaInfo(aiData, apiKey);
+        : isAniList
+          ? await refreshAniListMedia(localData)
+          : await updateMediaInfo(aiData, apiKey);
       const updatedTracking = refreshed.updatedTracking;
       if (refreshed.hasChanges) {
         const newData = {
