@@ -36,15 +36,16 @@ const isModelRetired = (error: unknown): boolean =>
 
 /**
  * Grounding with Google Search is not available on the free tier for the Gemini
- * 3 family, and the API rejects the whole request when the tool is attached
- * (400/403, occasionally 429). Retrying once without the tool lets the feature
- * degrade to a plain answer instead of throwing, while a real bug (any other
- * status) is still surfaced untouched.
+ * 3 family, and the API rejects the whole request when the tool is attached.
+ * The exact status is not documented (400/403, occasionally 429), so any 4xx
+ * other than 404 (a retired model, handled above) is treated as a reason to
+ * retry once without the tool: the feature degrades to a plain answer instead
+ * of throwing, while 5xx server errors are still surfaced untouched.
  */
 const isGroundingRejected = (error: unknown): boolean => {
   const status =
     typeof error === 'object' && error !== null ? (error as { status?: unknown }).status : undefined;
-  return status === 400 || status === 403 || status === 429;
+  return typeof status === 'number' && status >= 400 && status < 500 && status !== 404;
 };
 
 const withoutTools = (params: GenerateContentParameters): GenerateContentParameters => {

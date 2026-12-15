@@ -72,6 +72,21 @@ describe('generateGeminiContent', () => {
     expect(warn).toHaveBeenCalled();
   });
 
+  it('retries without tools for any 4xx grounding rejection (e.g. 429)', async () => {
+    const { ai, generateContent } = fakeAi();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    generateContent
+      .mockRejectedValueOnce(httpError(429))
+      .mockResolvedValueOnce({ text: 'ok' });
+
+    const response = await generateGeminiContent(ai, grounded);
+
+    expect(response).toEqual({ text: 'ok' });
+    expect(generateContent).toHaveBeenCalledTimes(2);
+    const retry = generateContent.mock.calls[1][0] as { config?: { tools?: unknown } };
+    expect(retry.config?.tools).toBeUndefined();
+  });
+
   it('throws a real error untouched instead of masking it', async () => {
     const { ai, generateContent } = fakeAi();
     generateContent.mockRejectedValueOnce(httpError(500));
