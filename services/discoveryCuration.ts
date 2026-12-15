@@ -5,12 +5,8 @@
  */
 import { GoogleGenAI } from '@google/genai';
 import type { DiscoveryCandidate } from './anilistDiscovery';
+import { generateGeminiContent } from './geminiModel';
 
-/**
- * The model that was verified to work from this codebase: 2.5-flash-lite 404s
- * and the 3.x lite models answer 429, so the full 2.5-flash is the one used.
- */
-const CURATION_MODEL = 'gemini-2.5-flash';
 const SYNOPSIS_CHAR_LIMIT = 280;
 const MAX_TOP_TAGS = 8;
 /** Below this the model has too little to choose from and curation is skipped. */
@@ -168,8 +164,7 @@ export async function curateCandidates(input: CurationInput): Promise<CurationRe
 
   try {
     const ai = new GoogleGenAI({ apiKey });
-    const response = await ai.models.generateContent({
-      model: CURATION_MODEL,
+    const response = await generateGeminiContent(ai, {
       contents: buildCurationPrompt({
         moodLabel: input.moodLabel,
         maxItems,

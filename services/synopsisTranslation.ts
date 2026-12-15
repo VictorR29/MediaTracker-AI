@@ -4,6 +4,7 @@
  * Licensed under the GNU General Public License v3.0
  */
 import { GoogleGenAI } from "@google/genai";
+import { GEMINI_MODEL, generateGeminiContent } from "./geminiModel";
 
 /**
  * AniList describes works in English only, so this service is the single place
@@ -11,10 +12,10 @@ import { GoogleGenAI } from "@google/genai";
  * (missing key, network error, empty answer) returns `null` and the caller keeps
  * showing the English text. It never throws and never touches UI state.
  *
- * Model note: `gemini-2.5-flash` is the only verified model for this key.
- * `gemini-2.5-flash-lite` returns 404 and the 3.x lite variants return 429.
+ * The model lives in geminiModel.ts; `gemini-2.5-flash` is gone and the shared
+ * helper already carries the fallback, so this file only owns the prompt.
  */
-export const TRANSLATION_MODEL = 'gemini-2.5-flash';
+export const TRANSLATION_MODEL = GEMINI_MODEL;
 
 /** Below this length a "translation" is noise, not worth a request. */
 const MIN_TRANSLATABLE_LENGTH = 20;
@@ -95,8 +96,7 @@ export async function translateSynopsis(text: string, apiKey: string): Promise<s
 
   try {
     const ai = new GoogleGenAI({ apiKey: key });
-    const response = await ai.models.generateContent({
-      model: TRANSLATION_MODEL,
+    const response = await generateGeminiContent(ai, {
       contents: buildTranslationPrompt(source),
       config: { temperature: 0.2 },
     });

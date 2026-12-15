@@ -15,6 +15,7 @@ const { generateContentMock, GoogleGenAIMock } = vi.hoisted(() => {
 vi.mock('@google/genai', () => ({ GoogleGenAI: GoogleGenAIMock }));
 
 import { buildCurationPrompt, curateCandidates, parseCurationResponse } from '../discoveryCuration';
+import { GEMINI_MODEL } from '../geminiModel';
 
 const candidate = (id: number, overrides: Partial<DiscoveryCandidate> = {}): DiscoveryCandidate => ({
   anilistId: id,
@@ -221,7 +222,7 @@ describe('curateCandidates', () => {
       contents: string;
       config: { responseMimeType: string; temperature: number };
     };
-    expect(args.model).toBe('gemini-2.5-flash');
+    expect(args.model).toBe(GEMINI_MODEL);
     expect(args.config).toEqual({ responseMimeType: 'application/json', temperature: 0.4 });
     expect(args.contents).not.toContain('test-key');
   });

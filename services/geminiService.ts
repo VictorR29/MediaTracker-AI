@@ -3,8 +3,9 @@
  * Copyright (C) 2026 Victor Ramones
  * Licensed under the GNU General Public License v3.0
  */
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { AIWorkData, normalizeGenre } from "../types";
+import { generateGeminiContent } from "./geminiModel";
 
 // Helper to reliably extract JSON from potential markdown or messy text
 const extractJSON = (text: string, isArray: boolean = false): any => {
@@ -46,7 +47,6 @@ const extractJSON = (text: string, isArray: boolean = false): any => {
 
 export const searchMediaInfo = async (query: string, apiKey: string, mediaTypeContext?: string): Promise<AIWorkData | null> => {
   const ai = new GoogleGenAI({ apiKey });
-  const modelId = "gemini-2.5-flash";
 
   const typeContextInstruction = mediaTypeContext
     ? `IMPORTANT: The user is specifically looking for the "${mediaTypeContext}" version of this title. Ensure the data returned (synopsis, episode count, etc.) corresponds to the ${mediaTypeContext} format, NOT other adaptations (e.g. if searching for Anime, do not return Manga chapters).`
@@ -97,8 +97,7 @@ export const searchMediaInfo = async (query: string, apiKey: string, mediaTypeCo
   `;
 
   try {
-    const response = await ai.models.generateContent({
-      model: modelId,
+    const response = await generateGeminiContent(ai, {
       contents: prompt,
       config: {
         tools: [{ googleSearch: {} }],
@@ -136,19 +135,17 @@ export const searchMediaInfo = async (query: string, apiKey: string, mediaTypeCo
   }
 };
 
-// Update model / thinking budget.
+// Update thinking level.
 //
-// Verified against the AI Studio free-tier key (2026-10-19):
-//   - "gemini-2.5-flash-lite" -> HTTP 404 "no longer available to new users".
-//   - "gemini-3.5-flash-lite" / "gemini-3.1-flash-lite" -> HTTP 429, no free quota.
-//   - "gemini-2.5-flash" -> works, and is what the rest of this service already uses.
+// The old notes ("2.5-flash works, lite variants 404/429") are obsolete: 2.5 was
+// deprecated and a current key answers 404 on it, which is exactly the bug this
+// change fixes. `gemini-3.5-flash-lite` (see geminiModel.ts) is the live model.
 //
-// Thinking is the real latency cost here (default run: ~5k thought tokens, 28-65s).
-// Measured on the same prompt: budget 0 -> ~4s but hallucinates season numbers;
-// budget 512 -> ~7s but over-lists every season; budget 1024 -> ~10s with the same
-// clean, concise structure as an unbounded run. Hence 1024.
-const UPDATE_MODEL_ID = "gemini-2.5-flash";
-const UPDATE_THINKING_BUDGET = 1024;
+// Thinking is the real latency cost here (an unbounded run spent ~5k thought
+// tokens, 28-65s). The 3.x family replaces the numeric budget with a level:
+// MINIMAL is the fast default but hallucinates season numbers, MEDIUM gives the
+// same clean, concise structure in roughly ten seconds. Hence MEDIUM.
+const UPDATE_THINKING_LEVEL = ThinkingLevel.MEDIUM;
 
 // Smart Update: refreshes structure/status/dates only. Never touches the synopsis.
 export const updateMediaInfo = async (currentData: AIWorkData, apiKey: string): Promise<{ updatedData: Partial<AIWorkData>, hasChanges: boolean }> => {
@@ -204,13 +201,12 @@ export const updateMediaInfo = async (currentData: AIWorkData, apiKey: string): 
   `;
 
   try {
-    const response = await ai.models.generateContent({
-      model: UPDATE_MODEL_ID,
+    const response = await generateGeminiContent(ai, {
       contents: prompt,
       config: {
         tools: [{ googleSearch: {} }],
         // Bounded thinking: without it this call spends ~5k thought tokens (28-65s)
-        thinkingConfig: { thinkingBudget: UPDATE_THINKING_BUDGET },
+        thinkingConfig: { thinkingLevel: UPDATE_THINKING_LEVEL },
         // responseMimeType not supported with tools in this context
       },
     });
@@ -247,7 +243,6 @@ export const updateMediaInfo = async (currentData: AIWorkData, apiKey: string): 
 
 export const generateReviewSummary = async (title: string, rating: string, tags: string[], comment: string, apiKey: string): Promise<string> => {
   const ai = new GoogleGenAI({ apiKey });
-  const modelId = "gemini-2.5-flash";
 
   const prompt = `
     Genera una reseña corta, entusiasta y atractiva para redes sociales (Twitter/Instagram/TikTok) sobre "${title}".
@@ -261,8 +256,7 @@ export const generateReviewSummary = async (title: string, rating: string, tags:
   `;
 
   try {
-    const response = await ai.models.generateContent({
-      model: modelId,
+    const response = await generateGeminiContent(ai, {
       contents: prompt
     });
     return response.text || "Reseña generada.";
@@ -290,7 +284,6 @@ export const getRecommendations = async (
   isLoadMore = false
 ): Promise<RecommendationResult[]> => {
   const ai = new GoogleGenAI({ apiKey });
-  const modelId = "gemini-2.5-flash";
 
   const moodInstruction = targetMood
 ? `
@@ -342,8 +335,7 @@ Return a JSON Array of objects with this structure:
 `;
 
   try {
-    const response = await ai.models.generateContent({
-      model: modelId,
+    const response = await generateGeminiContent(ai, {
       contents: prompt,
       config: {
         responseMimeType: "application/json"
