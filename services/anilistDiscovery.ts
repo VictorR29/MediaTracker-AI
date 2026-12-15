@@ -402,7 +402,7 @@ const decodeEntities = (text: string): string =>
   });
 
 /** Plain-text synopsis: tags removed, entities decoded, source credit cut. */
-const toSynopsis = (description?: string | null): string => {
+export const toSynopsis = (description?: string | null): string => {
   if (typeof description !== 'string' || !description) return '';
 
   const withoutBreaks = description

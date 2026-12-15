@@ -8,6 +8,7 @@ import { useUIStore } from '../stores/useUIStore';
 import { MediaItem } from '../types';
 import type { AIWorkData } from '../types';
 import { searchMediaInfo } from '../services/geminiService';
+import { searchAniListMediaForAdd } from '../services/anilistSearch';
 import { hydrateSerieFromTvmaze } from '../services/tvmazeService';
 import { SearchBar } from './SearchBar';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -89,48 +90,91 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenDetail, onSearchin
     };
   };
 
-  const handleSearch = useCallback(async (query: string) => {
-    if (!userProfile?.apiKey) {
-      showToast("Configura tu API Key primero", "error");
-      return;
+  /**
+   * AniList answers first: it is free, keyless and fresh for anime/manga/manhwa.
+   * A miss (movies, books, shows, comics, or an obscure title) falls through to
+   * Gemini, which still fills from model knowledge on the free tier.
+   */
+  const resolveSearch = useCallback(async (query: string): Promise<MediaItem | null> => {
+    const apiKey = userProfile?.apiKey;
+    const fromAniList = await searchAniListMediaForAdd(query, { apiKey });
+    if (fromAniList) return fromAniList;
+
+    if (!apiKey) return null;
+    const data = await searchMediaInfo(query, apiKey);
+    if (!data) return null;
+
+    // The title-first pass missed (an alias or partial title) but Gemini
+    // classified the work as animanga: look it up on AniList by the canonical
+    // title Gemini knows and keep its Spanish synopsis.
+    if (data.mediaType === 'Anime' || data.mediaType === 'Manga' || data.mediaType === 'Manhwa') {
+      const titles = [data.title, data.originalTitle].filter(
+        (value): value is string => typeof value === 'string' && value.trim().length > 0,
+      );
+      for (const title of titles) {
+        const hydrated = await searchAniListMediaForAdd(title, {
+          apiKey,
+          typeHint: data.mediaType,
+          translate: false,
+        });
+        if (hydrated) {
+          const synopsis = data.synopsis?.trim();
+          return {
+            ...hydrated,
+            aiData: {
+              ...hydrated.aiData,
+              synopsis: synopsis ? synopsis : hydrated.aiData.synopsis,
+              releaseDate: hydrated.aiData.releaseDate ?? data.releaseDate,
+              endDate: hydrated.aiData.endDate ?? data.endDate,
+            },
+          };
+        }
+      }
     }
+
+    return buildPreviewItem(data);
+  }, [userProfile?.apiKey]);
+
+  const handleSearch = useCallback(async (query: string) => {
     updateSearching(true);
     setPreviewItem(null);
     setNoResultBaseQuery(null);
     setVariantIndex(0);
     try {
-      const data = await searchMediaInfo(query, userProfile.apiKey);
-      if (!data) {
+      const item = await resolveSearch(query);
+      if (!item) {
+        if (!userProfile?.apiKey) {
+          showToast("Configura tu API Key primero", "error");
+        }
         setNoResultBaseQuery(query);
         return;
       }
-      setPreviewItem(await buildPreviewItem(data));
+      setPreviewItem(item);
     } catch (e) {
       setNoResultBaseQuery(query);
     } finally {
       updateSearching(false);
     }
-  }, [userProfile?.apiKey, showToast, onSearchingChange]);
+  }, [resolveSearch, userProfile?.apiKey, showToast, onSearchingChange]);
 
   const handleRetryWithVariant = useCallback(async () => {
     if (!noResultBaseQuery) return;
     const suffix = VARIANT_SUFFIXES[variantIndex % VARIANT_SUFFIXES.length];
     setVariantIndex((variantIndex + 1) % VARIANT_SUFFIXES.length);
-    if (!userProfile?.apiKey) return;
     updateSearching(true);
     setPreviewItem(null);
     try {
-      const data = await searchMediaInfo(`${noResultBaseQuery} ${suffix}`, userProfile.apiKey);
-      if (!data) {
+      const item = await resolveSearch(`${noResultBaseQuery} ${suffix}`);
+      if (!item) {
         return;
       }
-      setPreviewItem(await buildPreviewItem(data));
+      setPreviewItem(item);
     } catch (e) {
       // keep no-result state; user can try next variant
     } finally {
       updateSearching(false);
     }
-  }, [noResultBaseQuery, variantIndex, userProfile?.apiKey, onSearchingChange]);
+  }, [noResultBaseQuery, variantIndex, resolveSearch, onSearchingChange]);
 
   const handleAddFromSearch = useCallback(async (itemToAdd: MediaItem) => {
     const newItem: MediaItem = {

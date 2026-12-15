@@ -3,7 +3,8 @@
  * Copyright (C) 2026 Victor Ramones
  * Licensed under the GNU General Public License v3.0
  */
-import type { AIWorkData, AniListMediaStatus, MediaItem } from '../types';
+import type { AIWorkData, MediaItem } from '../types';
+import { ANILIST_STATUS_LABEL } from './anilistLabels';
 import {
   applyAiringSnapshots,
   applyMatchResult,
@@ -17,19 +18,6 @@ export interface AniListRefresh {
   updatedData: Partial<AIWorkData>;
   hasChanges: boolean;
 }
-
-/**
- * Spanish badge labels. The deck already translates FINISHED/RELEASING the
- * same way, and AiringBlock uses the remaining three, so the card's status
- * badge stays consistent with the rest of the UI.
- */
-const STATUS_LABEL: Record<AniListMediaStatus, string> = {
-  FINISHED: 'Finalizado',
-  RELEASING: 'En emisión',
-  NOT_YET_RELEASED: 'Próximamente',
-  HIATUS: 'En pausa',
-  CANCELLED: 'Cancelada',
-};
 
 const sameText = (a: string | undefined, b: string | undefined): boolean =>
   (a ?? '').trim() === (b ?? '').trim();
@@ -75,7 +63,7 @@ export async function refreshAniListMedia(item: MediaItem): Promise<AniListRefre
   const withSnapshot = applyAiringSnapshots(working, snapshots);
   const updatedData: Partial<AIWorkData> = {};
 
-  const status = STATUS_LABEL[details.snapshot.status];
+  const status = ANILIST_STATUS_LABEL[details.snapshot.status];
   if (status && !sameText(status, item.aiData.status)) {
     updatedData.status = status;
   }

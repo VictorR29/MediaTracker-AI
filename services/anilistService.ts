@@ -369,13 +369,15 @@ export async function searchAniListCandidates(
  * Lowercase, strip diacritics, collapse every non-alphanumeric run into a
  * single space, then trim.
  */
-const normalize = (value: string): string =>
+export const normalizeAniListText = (value: string): string =>
   value
     .toLowerCase()
     .normalize('NFD')
     .replace(/\p{Diacritic}/gu, '')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
+
+const normalize = normalizeAniListText;
 
 const tokenize = (value: string): string[] => value.split(' ').filter(Boolean);
 
@@ -406,20 +408,31 @@ const scoreNormalizedPair = (query: string, field: string): number => {
   return 0;
 };
 
-function scoreCandidate(candidate: AniListCandidate, query: string): number {
+/**
+ * Best title-match score for a free-text query against any title fields.
+ * Exported so the add-work search can rank a combined Anime+Manga response
+ * with the same similarity rules the library matcher uses.
+ */
+export function scoreAniListTitle(query: string, fields: (string | undefined | null)[]): number {
   const normalizedQuery = normalize(query);
   if (!normalizedQuery) return 0;
 
-  const fields = [candidate.romaji, candidate.english, candidate.native, ...candidate.synonyms].filter(
-    (field): field is string => typeof field === 'string' && field.length > 0,
-  );
-
   let best = 0;
   for (const field of fields) {
+    if (typeof field !== 'string' || field.length === 0) continue;
     const score = scoreNormalizedPair(normalizedQuery, normalize(field));
     if (score > best) best = score;
   }
   return best;
+}
+
+function scoreCandidate(candidate: AniListCandidate, query: string): number {
+  return scoreAniListTitle(query, [
+    candidate.romaji,
+    candidate.english,
+    candidate.native,
+    ...candidate.synonyms,
+  ]);
 }
 
 const SEASON_PATTERNS: RegExp[] = [
