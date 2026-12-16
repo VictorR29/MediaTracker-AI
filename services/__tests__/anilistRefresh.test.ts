@@ -460,6 +460,92 @@ describe('refreshAniListMedia', () => {
       expect(result.updatedTracking).toMatchObject({ totalSeasons: 2 });
     });
 
+    it('raises the season count for an in-progress work when a new season exists', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([
+          [
+            42,
+            makeDetails({
+              snapshot: finishedAiring,
+              seasons: [season(1, 'FINISHED', { episodes: 12 }), season(2, 'FINISHED', { episodes: 24 })],
+            }),
+          ],
+        ]),
+      );
+      const base = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporadas\n- Temporada 1: 12 Caps',
+      });
+      const started = {
+        ...base,
+        trackingData: { ...base.trackingData, watchedEpisodes: 12, totalEpisodesInSeason: 12 },
+      };
+
+      const result = await refreshAniListMedia(started);
+
+      expect(result.updatedTracking).toMatchObject({ totalSeasons: 2 });
+      expect(result.updatedData.totalContent).toBe(
+        '2 Temporadas\n- Temporada 1: 12 Caps\n- Temporada 2: 24 Caps',
+      );
+    });
+
+    it('never lowers a larger user-set season count', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([
+          [
+            42,
+            makeDetails({
+              snapshot: finishedAiring,
+              seasons: [season(1, 'FINISHED', { episodes: 12 }), season(2, 'FINISHED', { episodes: 24 })],
+            }),
+          ],
+        ]),
+      );
+      const base = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '5 Temporadas\n- Temporada 1: 12 Caps',
+      });
+      const planned = {
+        ...base,
+        trackingData: { ...base.trackingData, totalSeasons: 5 },
+      };
+
+      const result = await refreshAniListMedia(planned);
+
+      expect(result.updatedTracking).toBeUndefined();
+    });
+
+    it('leaves a completed work untouched when the chain reports more seasons', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([
+          [
+            42,
+            makeDetails({
+              snapshot: finishedAiring,
+              seasons: [season(1, 'FINISHED', { episodes: 12 }), season(2, 'FINISHED', { episodes: 24 })],
+            }),
+          ],
+        ]),
+      );
+      const base = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporadas\n- Temporada 1: 12 Caps',
+      });
+      const completed = {
+        ...base,
+        trackingData: {
+          ...base.trackingData,
+          status: 'Completado' as const,
+          watchedEpisodes: 12,
+          totalEpisodesInSeason: 12,
+        },
+      };
+
+      const result = await refreshAniListMedia(completed);
+
+      expect(result.updatedTracking).toBeUndefined();
+    });
+
     it('falls back to the entry count when the chain cannot be resolved', async () => {
       fetchAiringSnapshots.mockResolvedValue(
         new Map([[42, makeDetails({ snapshot: finishedAiring, seasons: null })]]),

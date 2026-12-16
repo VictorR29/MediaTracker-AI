@@ -13,7 +13,6 @@ import {
   resolveAniListScope,
 } from './anilistService';
 import type { AiringDetails } from './anilistService';
-import { resolveSeasonCountSync } from './tvmazeService';
 
 export interface AniListRefresh {
   /** Only the fields the AniList snapshot owns, compared against current values. */
@@ -343,6 +342,25 @@ const structureForEntry = (
 };
 
 /**
+ * The season chain is factual, so the item's season total must reflect it.
+ * Unlike `resolveSeasonCountSync` (TVmaze), which stops syncing once the user
+ * logs any progress, this also raises the count for an in-progress work:
+ * otherwise a show whose second season just finished keeps the stepper stuck
+ * at "1/1" and the new season can never be reached. It only ever raises a
+ * smaller count, never lowers a user-set larger count, and never touches a
+ * completed work.
+ */
+const resolveChainSeasonCountSync = (
+  tracking: UserTrackingData,
+  releasedSeasons: number,
+): Partial<UserTrackingData> | null => {
+  if (!Number.isFinite(releasedSeasons) || releasedSeasons <= 0) return null;
+  if (tracking.status === 'Completado') return null;
+  if (releasedSeasons <= tracking.totalSeasons) return null;
+  return { totalSeasons: releasedSeasons };
+};
+
+/**
  * The explicit "ACTUALIZAR" pass for an AniList-covered work (Anime, Manga,
  * Manhwa). Replaces the old Gemini path, which on the free tier has no Google
  * Search grounding and therefore cannot report a fresh airing status.
@@ -424,10 +442,8 @@ export async function refreshAniListMedia(item: MediaItem): Promise<AniListRefre
       }
     }
 
-    // Same rule TVmaze uses for Series: adopt the factual season count only
-    // while every structural field still holds the brand-new-item default.
     const releasedSeasons = seasons.filter(season => season.status !== 'NOT_YET_RELEASED').length;
-    const seasonSync = resolveSeasonCountSync(tracking, releasedSeasons);
+    const seasonSync = resolveChainSeasonCountSync(tracking, releasedSeasons);
     if (seasonSync) Object.assign(updatedTracking, seasonSync);
   } else if (isSingleEntry(tracking)) {
     const count = countForEntry(details, mediaType);
