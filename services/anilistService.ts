@@ -689,16 +689,23 @@ const pickSequel = (mediaId: number, node: MediaNode): AniListSequel | undefined
 // --- Franchise season chain ---------------------------------------------------
 
 /**
- * Entry formats that count as a season of the show. Specials, OVAs, recap
- * movies and music videos are skipped: they are not numbered seasons.
+ * Entry formats that count as a season of the show. Movies, specials, OVAs and
+ * music videos are connectors: the walk passes through them to reach the next
+ * season (AniList often chains S1 -> movie/OVA -> S2) but they never become a
+ * numbered season themselves.
  */
 const SEASON_FORMATS = new Set(['TV', 'TV_SHORT', 'ONA']);
 const CHAIN_RELATION_TYPES = new Set(['SEQUEL', 'PREQUEL']);
 /** Enough for every real franchise; beyond this the chain is not trusted. */
 const MAX_SEASON_CHAIN = 16;
+/** Connector-heavy franchises can have several movies/OVAs between seasons. */
+const MAX_CHAIN_NODES = 48;
 
 interface ChainNode {
   id: number;
+  type?: string;
+  format?: string;
+  isAdult?: boolean;
   title: string;
   status: AniListMediaStatus;
   episodes?: number;
@@ -708,26 +715,35 @@ interface ChainNode {
   sequels: Set<number>;
 }
 
-const isSeasonRelationNode = (node: RelationNode | null | undefined): node is RelationNode & { id: number } =>
-  !!node &&
-  isFiniteNumber(node.id) &&
-  node.type === 'ANIME' &&
-  node.isAdult !== true &&
-  typeof node.format === 'string' &&
-  SEASON_FORMATS.has(node.format) &&
-  // A single-episode ONA attached as PREQUEL/SEQUEL is a special or remake
-  // (AniList files one-shot prequels that way), never a numbered season.
-  !(node.format === 'ONA' && node.episodes === 1);
+/** Any animated entry may connect two seasons; only ANIME edges are followed. */
+const isChainRelationNode = (node: RelationNode | null | undefined): node is RelationNode & { id: number } =>
+  !!node && isFiniteNumber(node.id) && node.type === 'ANIME' && node.isAdult !== true;
+
+/**
+ * A node that is itself a numbered season. A single-episode ONA is treated as
+ * a connector, not a season: AniList files one-shot prequels/remakes that way.
+ */
+const isSeasonNode = (node: ChainNode): boolean => {
+  if (node.type !== undefined && node.type !== 'ANIME') return false;
+  if (node.isAdult === true) return false;
+  if (typeof node.format !== 'string' || !SEASON_FORMATS.has(node.format)) return false;
+  return !(node.format === 'ONA' && node.episodes === 1);
+};
 
 const chainInfoFrom = (node: MediaNode | RelationNode, id: number): ChainNode => {
   const title = node.title?.romaji || node.title?.english || '';
   const startDate = formatStartDate(node.startDate);
   const episodes = isFiniteNumber(node.episodes) && node.episodes > 0 ? node.episodes : undefined;
   const nextEpisode = isFiniteNumber(node.nextAiringEpisode?.episode) ? node.nextAiringEpisode.episode : undefined;
+  const type = typeof node.type === 'string' ? node.type : undefined;
+  const format = typeof node.format === 'string' ? node.format : undefined;
   return {
     id,
     title,
     status: node.status ?? 'FINISHED',
+    ...(type ? { type } : {}),
+    ...(format ? { format } : {}),
+    ...(node.isAdult === true ? { isAdult: true } : {}),
     ...(episodes !== undefined ? { episodes } : {}),
     ...(nextEpisode !== undefined ? { nextEpisode } : {}),
     ...(startDate ? { startDate } : {}),
@@ -759,7 +775,7 @@ const mergeChainNode = (chain: Map<number, ChainNode>, node: MediaNode): number[
     const relationType = edge?.relationType;
     if (typeof relationType !== 'string' || !CHAIN_RELATION_TYPES.has(relationType)) continue;
     const relation = edge?.node;
-    if (!isSeasonRelationNode(relation) || relation.id === id) continue;
+    if (!isChainRelationNode(relation) || relation.id === id) continue;
 
     const neighborId = relation.id;
     let neighbor = chain.get(neighborId);
@@ -783,12 +799,57 @@ const mergeChainNode = (chain: Map<number, ChainNode>, node: MediaNode): number[
 };
 
 /**
+ * Nearest season(s) reachable from `start` moving in one direction, looking
+ * through movies/OVAs/specials (connectors). Stops at the first season found
+ * on each path: the season after that one is resolved from that season itself.
+ */
+const nearestSeasons = (
+  chain: Map<number, ChainNode>,
+  start: ChainNode,
+  direction: 'sequels' | 'prequels',
+): number[] | null => {
+  const visited = new Set<number>([start.id]);
+  let level = [...start[direction]];
+  let inspected = 0;
+
+  while (level.length > 0) {
+    const found = new Set<number>();
+    const next: number[] = [];
+
+    for (const id of level) {
+      if (visited.has(id)) continue;
+      if (inspected >= MAX_CHAIN_NODES) return null;
+      inspected += 1;
+      visited.add(id);
+      const node = chain.get(id);
+      if (!node) continue;
+
+      if (isSeasonNode(node)) {
+        found.add(id);
+        continue;
+      }
+      next.push(...node[direction]);
+    }
+
+    // Only the closest seasons count: an alternative retelling linked in
+    // parallel (Kimetsu's movie and TV cut of the same arc) must not make a
+    // longer connector path compete with the direct season.
+    if (found.size > 0) return [...found];
+    level = next;
+  }
+
+  return [];
+};
+
+/**
  * Walks the PREQUEL/SEQUEL relations around a linked entry (bounded, batched)
  * and returns the franchise's seasons ordered from season 1.
  *
- * Returns null when the graph is absent, branched, cyclic, longer than
- * `MAX_SEASON_CHAIN` or not a single linear chain: in that case the caller
- * must leave the user's structure text untouched rather than invent numbering.
+ * Movies/OVAs/specials on the way are traversed as connectors but never
+ * counted as seasons. Returns null when the graph is absent, the linked entry
+ * is not itself a season, the season graph branches/cycles, or no safe linear
+ * order exists: the caller must then leave the user's structure text untouched
+ * rather than invent numbering.
  */
 async function resolveSeasonChain(root: MediaNode): Promise<AniListSeason[] | null> {
   const chain = new Map<number, ChainNode>();
@@ -798,7 +859,7 @@ async function resolveSeasonChain(root: MediaNode): Promise<AniListSeason[] | nu
   let queue = [...chain.keys()].filter(id => id !== root.id);
   let rounds = 0;
   while (queue.length > 0) {
-    if (chain.size > MAX_SEASON_CHAIN || rounds >= MAX_SEASON_CHAIN) return null;
+    if (chain.size > MAX_CHAIN_NODES || rounds >= MAX_CHAIN_NODES) return null;
     rounds += 1;
     const batch = queue.slice(0, MAX_PAGE_SIZE);
     if (batch.length === 0) break;
@@ -813,7 +874,33 @@ async function resolveSeasonChain(root: MediaNode): Promise<AniListSeason[] | nu
     queue = discovered.filter(id => !fetched.has(id));
   }
 
-  const roots = [...chain.values()].filter(node => node.prequels.size === 0);
+  const rootNode = chain.get(root.id);
+  if (!rootNode || !isSeasonNode(rootNode)) return null;
+
+  const seasonNodes = [...chain.values()].filter(isSeasonNode);
+  if (seasonNodes.length === 0 || seasonNodes.length > MAX_SEASON_CHAIN) return null;
+
+  const nextOf = new Map<number, number>();
+  const prevOf = new Map<number, number>();
+  for (const node of seasonNodes) {
+    const nexts = nearestSeasons(chain, node, 'sequels');
+    if (!nexts || nexts.length > 1) return null;
+    if (nexts.length === 1) nextOf.set(node.id, nexts[0]);
+
+    const prevs = nearestSeasons(chain, node, 'prequels');
+    if (!prevs || prevs.length > 1) return null;
+    if (prevs.length === 1) prevOf.set(node.id, prevs[0]);
+  }
+
+  // Both directions must agree, otherwise the graph is branched or partial.
+  for (const [from, to] of nextOf) {
+    if (prevOf.get(to) !== from) return null;
+  }
+  for (const [to, from] of prevOf) {
+    if (nextOf.get(from) !== to) return null;
+  }
+
+  const roots = seasonNodes.filter(node => !prevOf.has(node.id));
   if (roots.length !== 1) return null;
 
   const ordered: ChainNode[] = [];
@@ -823,11 +910,10 @@ async function resolveSeasonChain(root: MediaNode): Promise<AniListSeason[] | nu
     if (visited.has(current.id)) return null;
     visited.add(current.id);
     ordered.push(current);
-    const nextIds = [...current.sequels].filter(id => !visited.has(id));
-    if (nextIds.length > 1) return null;
-    current = nextIds[0] !== undefined ? chain.get(nextIds[0]) : undefined;
+    const nextId = nextOf.get(current.id);
+    current = nextId !== undefined ? chain.get(nextId) : undefined;
   }
-  if (ordered.length !== chain.size) return null;
+  if (ordered.length !== seasonNodes.length) return null;
 
   return ordered.map((node, index) => ({
     id: node.id,

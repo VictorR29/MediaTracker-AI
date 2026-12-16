@@ -857,6 +857,102 @@ describe('fetchAiringSnapshots season chain', () => {
     expect(details?.seasons).toBeNull();
   });
 
+  it('reaches the next season through a movie connector without counting it', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(
+          searchPayload([
+            nodeWithRelations(1, [
+              relationEdge(relationNode({ id: 9, format: 'MOVIE', episodes: 1 }), 'SEQUEL'),
+            ]),
+          ]),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          searchPayload([
+            nodeWithRelations(
+              9,
+              [
+                relationEdge(relationNode({ id: 1 }), 'PREQUEL'),
+                relationEdge(relationNode({ id: 2, format: 'TV', episodes: 12 }), 'SEQUEL'),
+              ],
+              { format: 'MOVIE', episodes: 1 },
+            ),
+          ]),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          searchPayload([
+            nodeWithRelations(2, [
+              relationEdge(relationNode({ id: 9, format: 'MOVIE', episodes: 1 }), 'PREQUEL'),
+            ]),
+          ]),
+        ),
+      );
+
+    const seasons = (await fetchAiringSnapshots([1], { includeSeasons: true })).get(1)?.seasons;
+
+    expect(seasons?.map(season => season.id)).toEqual([1, 2]);
+    expect(seasons?.map(season => season.number)).toEqual([1, 2]);
+  });
+
+  it('prefers the direct season when a movie retells the same arc in parallel', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(
+          searchPayload([
+            nodeWithRelations(1, [
+              relationEdge(relationNode({ id: 9, format: 'MOVIE', episodes: 1 }), 'SEQUEL'),
+              relationEdge(relationNode({ id: 2, format: 'TV', status: 'FINISHED' }), 'SEQUEL'),
+            ]),
+          ]),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          searchPayload([
+            nodeWithRelations(
+              9,
+              [
+                relationEdge(relationNode({ id: 1, status: 'FINISHED' }), 'PREQUEL'),
+                relationEdge(relationNode({ id: 3, format: 'TV', status: 'FINISHED' }), 'SEQUEL'),
+              ],
+              { format: 'MOVIE', episodes: 1 },
+            ),
+            nodeWithRelations(
+              2,
+              [
+                relationEdge(relationNode({ id: 1, status: 'FINISHED' }), 'PREQUEL'),
+                relationEdge(relationNode({ id: 3, format: 'TV', status: 'FINISHED' }), 'SEQUEL'),
+              ],
+              { format: 'TV', status: 'FINISHED' },
+            ),
+          ]),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          searchPayload([
+            nodeWithRelations(
+              3,
+              [
+                relationEdge(relationNode({ id: 9, format: 'MOVIE', episodes: 1 }), 'PREQUEL'),
+                relationEdge(relationNode({ id: 2, format: 'TV', status: 'FINISHED' }), 'PREQUEL'),
+              ],
+              { format: 'TV', status: 'FINISHED' },
+            ),
+          ]),
+        ),
+      );
+
+    const seasons = (await fetchAiringSnapshots([1], { includeSeasons: true })).get(1)?.seasons;
+
+    expect(seasons?.map(season => season.id)).toEqual([1, 2, 3]);
+    expect(seasons?.map(season => season.number)).toEqual([1, 2, 3]);
+  });
+
   it('keeps the chain when a fetched node omits its reciprocal link', async () => {
     fetchMock
       .mockResolvedValueOnce(
