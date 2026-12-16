@@ -156,4 +156,86 @@ describe('refreshAniListMedia', () => {
 
     expect(result).toEqual({ updatedData: {}, hasChanges: false });
   });
+
+  describe('episode/chapter count', () => {
+    it('fills an empty structure and the progress denominator for a single entry', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, makeDetails()]]));
+      const item = makeItem({ anilist: makeAniList({ id: 42 }), totalContent: '' });
+      item.trackingData = { ...item.trackingData, totalEpisodesInSeason: 0 };
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('12 episodios');
+      expect(result.updatedTracking).toEqual({ totalEpisodesInSeason: 12 });
+      expect(result.hasChanges).toBe(true);
+    });
+
+    it('rewrites a stale one-line count and keeps its unit', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, makeDetails()]]));
+      const item = makeItem({ anilist: makeAniList({ id: 42 }), totalContent: '24 episodios' });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('12 episodios');
+    });
+
+    it('leaves a multi-season structure untouched', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, makeDetails()]]));
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '2 Temporadas\n- Temporada 1: 12 Caps',
+      });
+      item.trackingData = { ...item.trackingData, currentSeason: 2, totalSeasons: 2 };
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBeUndefined();
+      expect(result.updatedTracking).toBeUndefined();
+    });
+
+    it('leaves a free-form structure the user wrote untouched', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, makeDetails()]]));
+      const item = makeItem({ anilist: makeAniList({ id: 42 }), totalContent: '3 OVAs + 12 caps' });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBeUndefined();
+    });
+
+    it('never shrinks the count below the episodes already watched', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, makeDetails()]]));
+      const item = makeItem({ anilist: makeAniList({ id: 42 }), totalContent: '' });
+      item.trackingData = { ...item.trackingData, watchedEpisodes: 20, totalEpisodesInSeason: 24 };
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBeUndefined();
+      expect(result.updatedTracking).toBeUndefined();
+    });
+
+    it('uses chapters for manga', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([[42, makeDetails({ meta: { genres: [], tags: [], chapters: 201 } })]]),
+      );
+      const item = makeItem({ anilist: makeAniList({ id: 42 }), mediaType: 'Manga', totalContent: '' });
+      item.trackingData = { ...item.trackingData, totalEpisodesInSeason: 0 };
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('201 Capítulos');
+      expect(result.updatedTracking).toEqual({ totalEpisodesInSeason: 201 });
+    });
+
+    it('invents no count when AniList reports none (ongoing work)', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([[42, makeDetails({ snapshot: makeAiring({ totalEpisodes: null }) })]]),
+      );
+      const item = makeItem({ anilist: makeAniList({ id: 42 }), totalContent: '' });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBeUndefined();
+      expect(result.updatedTracking).toBeUndefined();
+    });
+  });
 });

@@ -286,7 +286,7 @@ const BATCH_AIRING_QUERY = `
 query ($ids: [Int]) {
   Page(perPage: 50) {
     media(id_in: $ids) {
-      id status episodes genres tags { name rank } coverImage { large } nextAiringEpisode { episode airingAt timeUntilAiring }
+      id status episodes chapters genres tags { name rank } coverImage { large } nextAiringEpisode { episode airingAt timeUntilAiring }
       relations {
         edges {
           relationType
@@ -687,7 +687,7 @@ export interface AiringDetails {
   snapshot: AniListAiringSnapshot;
   sequel?: AniListSequel;
   /** Extra media fields carried by the same response. Absent when not fetched. */
-  meta?: { genres: string[]; tags: AniListTag[]; coverImage?: string };
+  meta?: { genres: string[]; tags: AniListTag[]; coverImage?: string; chapters?: number };
 }
 
 export async function fetchAiringSnapshots(ids: number[]): Promise<Map<number, AiringDetails>> {
@@ -717,6 +717,11 @@ export async function fetchAiringSnapshots(ids: number[]): Promise<Map<number, A
         genres: Array.isArray(node.genres) ? node.genres : [],
         tags: toAniListTags(node.tags),
         coverImage: node.coverImage?.large ?? undefined,
+        // AniList uses `chapters` for MANGA where an anime carries `episodes`.
+        // Omitted when unknown so a refresh cannot invent a count.
+        ...(typeof node.chapters === 'number' && node.chapters > 0
+          ? { chapters: node.chapters }
+          : {}),
       };
       // `sequel` is omitted entirely when nothing qualifies, so a refresh can
       // distinguish "no related season" from "not fetched yet".
