@@ -2,6 +2,7 @@ import type {
   AniListAiringSnapshot,
   AniListData,
   AniListMediaStatus,
+  AniListSeason,
   AniListSequel,
   AniListTag,
   MediaItem,
@@ -175,6 +176,7 @@ interface MediaNode {
   id: number;
   title?: MediaTitleNode | null;
   synonyms?: string[] | null;
+  type?: string | null;
   format?: string | null;
   seasonYear?: number | null;
   episodes?: number | null;
@@ -182,6 +184,7 @@ interface MediaNode {
   countryOfOrigin?: string | null;
   status?: AniListMediaStatus | null;
   isAdult?: boolean | null;
+  startDate?: PartialDate | null;
   coverImage?: { medium?: string | null; large?: string | null } | null;
   genres?: string[] | null;
   tags?: { name?: string | null; rank?: number | null }[] | null;
@@ -286,7 +289,7 @@ const BATCH_AIRING_QUERY = `
 query ($ids: [Int]) {
   Page(perPage: 50) {
     media(id_in: $ids) {
-      id status episodes chapters genres tags { name rank } coverImage { large } nextAiringEpisode { episode airingAt timeUntilAiring }
+      id type format status isAdult episodes chapters title { romaji english } startDate { year month day } genres tags { name rank } coverImage { large } nextAiringEpisode { episode airingAt timeUntilAiring }
       relations {
         edges {
           relationType
@@ -683,24 +686,180 @@ const pickSequel = (mediaId: number, node: MediaNode): AniListSequel | undefined
   };
 };
 
+// --- Franchise season chain ---------------------------------------------------
+
+/**
+ * Entry formats that count as a season of the show. Specials, OVAs, recap
+ * movies and music videos are skipped: they are not numbered seasons.
+ */
+const SEASON_FORMATS = new Set(['TV', 'TV_SHORT', 'ONA']);
+const CHAIN_RELATION_TYPES = new Set(['SEQUEL', 'PREQUEL']);
+/** Enough for every real franchise; beyond this the chain is not trusted. */
+const MAX_SEASON_CHAIN = 16;
+
+interface ChainNode {
+  id: number;
+  title: string;
+  status: AniListMediaStatus;
+  episodes?: number;
+  nextEpisode?: number;
+  startDate?: string;
+  prequels: Set<number>;
+  sequels: Set<number>;
+}
+
+const isSeasonRelationNode = (node: RelationNode | null | undefined): node is RelationNode & { id: number } =>
+  !!node &&
+  isFiniteNumber(node.id) &&
+  node.type === 'ANIME' &&
+  node.isAdult !== true &&
+  typeof node.format === 'string' &&
+  SEASON_FORMATS.has(node.format) &&
+  // A single-episode ONA attached as PREQUEL/SEQUEL is a special or remake
+  // (AniList files one-shot prequels that way), never a numbered season.
+  !(node.format === 'ONA' && node.episodes === 1);
+
+const chainInfoFrom = (node: MediaNode | RelationNode, id: number): ChainNode => {
+  const title = node.title?.romaji || node.title?.english || '';
+  const startDate = formatStartDate(node.startDate);
+  const episodes = isFiniteNumber(node.episodes) && node.episodes > 0 ? node.episodes : undefined;
+  const nextEpisode = isFiniteNumber(node.nextAiringEpisode?.episode) ? node.nextAiringEpisode.episode : undefined;
+  return {
+    id,
+    title,
+    status: node.status ?? 'FINISHED',
+    ...(episodes !== undefined ? { episodes } : {}),
+    ...(nextEpisode !== undefined ? { nextEpisode } : {}),
+    ...(startDate ? { startDate } : {}),
+    prequels: new Set(),
+    sequels: new Set(),
+  };
+};
+
+/**
+ * Registers a fetched node in the chain graph and links its PREQUEL/SEQUEL
+ * neighbors. Returns every neighbor id so the caller can fetch their own
+ * relations next. The node's own relations are authoritative for its edges.
+ */
+const mergeChainNode = (chain: Map<number, ChainNode>, node: MediaNode): number[] => {
+  const id = node.id;
+  const info = chainInfoFrom(node, id);
+  const neighbors: number[] = [];
+
+  for (const edge of node.relations?.edges ?? []) {
+    const relationType = edge?.relationType;
+    if (typeof relationType !== 'string' || !CHAIN_RELATION_TYPES.has(relationType)) continue;
+    const relation = edge?.node;
+    if (!isSeasonRelationNode(relation) || relation.id === id) continue;
+
+    const neighborId = relation.id;
+    let neighbor = chain.get(neighborId);
+    if (!neighbor) {
+      neighbor = chainInfoFrom(relation, neighborId);
+      chain.set(neighborId, neighbor);
+    }
+
+    if (relationType === 'SEQUEL') {
+      info.sequels.add(neighborId);
+      neighbor.prequels.add(id);
+    } else {
+      info.prequels.add(neighborId);
+      neighbor.sequels.add(id);
+    }
+    neighbors.push(neighborId);
+  }
+
+  chain.set(id, info);
+  return neighbors;
+};
+
+/**
+ * Walks the PREQUEL/SEQUEL relations around a linked entry (bounded, batched)
+ * and returns the franchise's seasons ordered from season 1.
+ *
+ * Returns null when the graph is absent, branched, cyclic, longer than
+ * `MAX_SEASON_CHAIN` or not a single linear chain: in that case the caller
+ * must leave the user's structure text untouched rather than invent numbering.
+ */
+async function resolveSeasonChain(root: MediaNode): Promise<AniListSeason[] | null> {
+  const chain = new Map<number, ChainNode>();
+  const fetched = new Set<number>([root.id]);
+  mergeChainNode(chain, root);
+
+  let queue = [...chain.keys()].filter(id => id !== root.id);
+  let rounds = 0;
+  while (queue.length > 0) {
+    if (chain.size > MAX_SEASON_CHAIN || rounds >= MAX_SEASON_CHAIN) return null;
+    rounds += 1;
+    const batch = queue.slice(0, MAX_PAGE_SIZE);
+    if (batch.length === 0) break;
+    for (const id of batch) fetched.add(id);
+
+    const data = await postGraphQL<PageResponse>(BATCH_AIRING_QUERY, { ids: batch });
+    const discovered: number[] = [];
+    for (const node of data?.Page?.media ?? []) {
+      if (!node || typeof node.id !== 'number') continue;
+      discovered.push(...mergeChainNode(chain, node));
+    }
+    queue = discovered.filter(id => !fetched.has(id));
+  }
+
+  const roots = [...chain.values()].filter(node => node.prequels.size === 0);
+  if (roots.length !== 1) return null;
+
+  const ordered: ChainNode[] = [];
+  const visited = new Set<number>();
+  let current: ChainNode | undefined = roots[0];
+  while (current) {
+    if (visited.has(current.id)) return null;
+    visited.add(current.id);
+    ordered.push(current);
+    const nextIds = [...current.sequels].filter(id => !visited.has(id));
+    if (nextIds.length > 1) return null;
+    current = nextIds[0] !== undefined ? chain.get(nextIds[0]) : undefined;
+  }
+  if (ordered.length !== chain.size) return null;
+
+  return ordered.map((node, index) => ({
+    id: node.id,
+    number: index + 1,
+    title: node.title,
+    status: node.status,
+    ...(node.episodes !== undefined ? { episodes: node.episodes } : {}),
+    ...(node.nextEpisode !== undefined ? { nextEpisode: node.nextEpisode } : {}),
+    ...(node.startDate !== undefined ? { startDate: node.startDate } : {}),
+  }));
+}
+
 export interface AiringDetails {
   snapshot: AniListAiringSnapshot;
   sequel?: AniListSequel;
   /** Extra media fields carried by the same response. Absent when not fetched. */
   meta?: { genres: string[]; tags: AniListTag[]; coverImage?: string; chapters?: number };
+  /**
+   * Season chain of the franchise, ordered from season 1. Present only when
+   * the caller asked for it (`includeSeasons`); null when it cannot be
+   * resolved safely.
+   */
+  seasons?: AniListSeason[] | null;
 }
 
-export async function fetchAiringSnapshots(ids: number[]): Promise<Map<number, AiringDetails>> {
+export async function fetchAiringSnapshots(
+  ids: number[],
+  options: { includeSeasons?: boolean } = {},
+): Promise<Map<number, AiringDetails>> {
   const details = new Map<number, AiringDetails>();
   const uniqueIds = Array.from(new Set(ids.filter(id => Number.isFinite(id))));
   if (uniqueIds.length === 0) return details;
 
+  const rawNodes = new Map<number, MediaNode>();
   for (const chunk of chunkIds(uniqueIds, MAX_PAGE_SIZE)) {
     const data = await postGraphQL<PageResponse>(BATCH_AIRING_QUERY, { ids: chunk });
     const fetchedAt = Date.now();
 
     for (const node of data?.Page?.media ?? []) {
       if (!node || typeof node.id !== 'number') continue;
+      rawNodes.set(node.id, node);
 
       const status: AniListMediaStatus = node.status ?? 'FINISHED';
       const snapshot: AniListAiringSnapshot = {
@@ -726,6 +885,20 @@ export async function fetchAiringSnapshots(ids: number[]): Promise<Map<number, A
       // `sequel` is omitted entirely when nothing qualifies, so a refresh can
       // distinguish "no related season" from "not fetched yet".
       details.set(node.id, sequel ? { snapshot, sequel, meta } : { snapshot, meta });
+    }
+  }
+
+  if (options.includeSeasons) {
+    for (const id of uniqueIds) {
+      const raw = rawNodes.get(id);
+      const entry = details.get(id);
+      if (!raw || !entry) continue;
+      try {
+        entry.seasons = await resolveSeasonChain(raw);
+      } catch {
+        // A chain lookup failure never invalidates the snapshot itself.
+        entry.seasons = null;
+      }
     }
   }
 

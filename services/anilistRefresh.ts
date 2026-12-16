@@ -3,7 +3,7 @@
  * Copyright (C) 2026 Victor Ramones
  * Licensed under the GNU General Public License v3.0
  */
-import type { AIWorkData, MediaItem, UserTrackingData } from '../types';
+import type { AIWorkData, AniListMediaStatus, AniListSeason, MediaItem, UserTrackingData } from '../types';
 import { ANILIST_STATUS_LABEL } from './anilistLabels';
 import {
   applyAiringSnapshots,
@@ -45,6 +45,94 @@ const SEASON_ROW_PATTERN = /^(\s*-?\s*temporada\s+)(\d+)(\s*:\s*)(.+?)\s*$/i;
 const SEASON_HEADER_PATTERN = /^\s*(\d+)\s+temporadas?\s*$/i;
 
 const UNIT_WORD_PATTERN = /\b(episodios?|caps?|capítulos?)\b/i;
+
+/** "Temporada 3 Anunciada:" block the app's template writes for future seasons. */
+const ANNOUNCED_HEADER_PATTERN = /^\s*temporada\s+\d+\s+anunciada\s*:\s*$/i;
+const PREMIERE_LINE_PATTERN = /^\s*-?\s*estreno\s*:.*$/i;
+
+const seasonStatusSuffix = (status: AniListMediaStatus): string => {
+  if (status === 'RELEASING') return ' (En emisión)';
+  if (status === 'HIATUS') return ' (En pausa)';
+  if (status === 'CANCELLED') return ' (Cancelada)';
+  return '';
+};
+
+/** "- Temporada 2: 4/12 Caps (En emisión)" payload for one chain season. */
+const formatChainSeasonCount = (season: AniListSeason, unit: string): string => {
+  const total = season.episodes;
+  const airing = season.status === 'RELEASING' || season.status === 'HIATUS';
+  const aired = airing && season.nextEpisode !== undefined
+    ? Math.max(0, season.nextEpisode - 1)
+    : undefined;
+
+  let count: string;
+  if (aired !== undefined && total !== undefined) count = `${aired}/${total}`;
+  else if (aired !== undefined) count = `${aired}/?`;
+  else if (total !== undefined) count = `${total}`;
+  else count = '?';
+  return `${count} ${unit}${seasonStatusSuffix(season.status)}`;
+};
+
+/**
+ * Builds the structure text for a franchise chain (season 1..N), mirroring the
+ * layout the app already uses: released/airing seasons as rows, announced ones
+ * as a separate block.
+ */
+const formatSeasonChain = (seasons: AniListSeason[], unit: string): string => {
+  const released = seasons.filter(season => season.status !== 'NOT_YET_RELEASED');
+  const announced = seasons.filter(season => season.status === 'NOT_YET_RELEASED');
+  const lines: string[] = [
+    released.length === 1 ? '1 Temporada' : `${released.length} Temporadas`,
+  ];
+  for (const season of released) {
+    lines.push(`- Temporada ${season.number}: ${formatChainSeasonCount(season, unit)}`);
+  }
+  for (const season of announced) {
+    lines.push(`Temporada ${season.number} Anunciada:`);
+    if (season.startDate) lines.push(`- Estreno: ${season.startDate}`);
+  }
+  return lines.join('\n');
+};
+
+/**
+ * True when `totalContent` is empty, a one-line count, or the app's own
+ * season layout. Only those are safe to regenerate from AniList: anything else
+ * carries the user's own notes/structure.
+ */
+const isOwnedSeasonLayout = (value: string | undefined): boolean => {
+  const text = (value ?? '').trim();
+  if (!text) return true;
+  if (SIMPLE_COUNT_PATTERN.test(text)) return true;
+
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (lines.length === 0) return true;
+  if (!SEASON_HEADER_PATTERN.test(lines[0])) return false;
+
+  let sawRow = false;
+  for (let index = 1; index < lines.length; index += 1) {
+    if (SEASON_ROW_PATTERN.test(lines[index])) {
+      sawRow = true;
+      continue;
+    }
+    if (ANNOUNCED_HEADER_PATTERN.test(lines[index])) {
+      if (index + 1 < lines.length && PREMIERE_LINE_PATTERN.test(lines[index + 1])) index += 1;
+      continue;
+    }
+    return false;
+  }
+  return sawRow;
+};
+
+const structureUnit = (value: string | undefined, mediaType: AIWorkData['mediaType']): string => {
+  const lines = (value ?? '').split(/\r?\n/);
+  for (const line of lines) {
+    const row = line.match(SEASON_ROW_PATTERN);
+    if (!row) continue;
+    const unit = row[4].match(UNIT_WORD_PATTERN)?.[1];
+    if (unit) return unit;
+  }
+  return mediaType === 'Anime' ? 'Caps' : 'Capítulos';
+};
 
 /** The count facts AniList reports for one entry. */
 interface EntryCount {
@@ -199,14 +287,15 @@ const structureForEntry = (
  *
  * It refreshes the facts AniList owns:
  *   - status, genres, cover (fill-only) and the airing/tags/sequel cache;
- *   - the episode/chapter count for a single-entry item, in the structure
- *     field (`totalContent`, in whatever layout the user already has) and the
- *     progress denominator (`totalEpisodesInSeason`).
+ *   - the episode/chapter count in the structure field (`totalContent`),
+ *     regenerating the app's season layout from the franchise's season chain
+ *     when AniList links several seasons (including finished ones), and
+ *     updating one row/simple value for a lone entry;
+ *   - the progress denominator (`totalEpisodesInSeason`) for the current
+ *     season.
  *
- * A multi-season structure is never overwritten: one AniList entry cannot
- * describe the whole show. The count also stays put when the new value is below
- * the episodes the user already logged, so a stale AniList answer cannot make a
- * watched episode disappear.
+ * A custom structure (text written by the user) is never overwritten, and a
+ * count below the episodes the user already logged never shrinks progress.
  *
  * An unlinked item is matched once (same resolver as the airing hook). A miss is
  * not an error: it returns no changes and the card reports it is up to date.
@@ -224,7 +313,10 @@ export async function refreshAniListMedia(item: MediaItem): Promise<AniListRefre
   const anilist = working.aiData.anilist;
   if (!anilist) return { updatedData: {}, hasChanges: false };
 
-  const snapshots = await fetchAiringSnapshots([anilist.id]);
+  const includeSeasons = item.aiData.mediaType === 'Anime';
+  const snapshots = includeSeasons
+    ? await fetchAiringSnapshots([anilist.id], { includeSeasons: true })
+    : await fetchAiringSnapshots([anilist.id]);
   const details = snapshots.get(anilist.id);
   if (!details) return { updatedData: {}, hasChanges: false };
 
@@ -248,25 +340,49 @@ export async function refreshAniListMedia(item: MediaItem): Promise<AniListRefre
     updatedData.coverImage = cover;
   }
 
-  const count = countForEntry(details, item.aiData.mediaType);
-  if (isSingleEntry(item.trackingData)) {
+  const mediaType = item.aiData.mediaType;
+  const tracking = item.trackingData;
+  // AniList models each TV season as its own entry linked by relations: two or
+  // more entries make a season chain. A lone entry is the single-entry path.
+  const seasons =
+    Array.isArray(details.seasons) && details.seasons.length > 1 ? details.seasons : null;
+
+  if (seasons) {
+    // Only the app's own layout is regenerated; the user's custom text stays.
+    if (isOwnedSeasonLayout(item.aiData.totalContent)) {
+      const structure = formatSeasonChain(seasons, structureUnit(item.aiData.totalContent, mediaType));
+      if (!sameText(structure, item.aiData.totalContent)) {
+        updatedData.totalContent = structure;
+      }
+    }
+  } else if (isSingleEntry(tracking)) {
+    const count = countForEntry(details, mediaType);
     const structure = structureForEntry(
       item.aiData.totalContent,
       count,
-      item.aiData.mediaType,
-      item.trackingData.watchedEpisodes,
+      mediaType,
+      tracking.watchedEpisodes,
     );
     if (structure !== undefined && !sameText(structure, item.aiData.totalContent)) {
       updatedData.totalContent = structure;
     }
+  }
 
-    if (
-      count.total !== undefined &&
-      count.total >= item.trackingData.watchedEpisodes &&
-      count.total !== item.trackingData.totalEpisodesInSeason
-    ) {
-      updatedTracking.totalEpisodesInSeason = count.total;
-    }
+  // Progress denominator: the episodes the current season really has.
+  let seasonEpisodes: number | undefined;
+  if (seasons) {
+    const index = tracking.currentSeason - 1;
+    const current = index >= 0 && index < seasons.length ? seasons[index] : undefined;
+    if (current && current.status !== 'NOT_YET_RELEASED') seasonEpisodes = current.episodes;
+  } else if (isSingleEntry(tracking)) {
+    seasonEpisodes = countForEntry(details, mediaType).total;
+  }
+  if (
+    seasonEpisodes !== undefined &&
+    seasonEpisodes >= tracking.watchedEpisodes &&
+    seasonEpisodes !== tracking.totalEpisodesInSeason
+  ) {
+    updatedTracking.totalEpisodesInSeason = seasonEpisodes;
   }
 
   // The snapshot carries a fresh `fetchedAt`, so it always represents a refresh

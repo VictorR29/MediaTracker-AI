@@ -29,6 +29,24 @@ export interface AniListSequel {
   startDate?: string | null;
 }
 
+/**
+ * One entry of a franchise's season chain (AniList models each TV season as its
+ * own entry, linked by PREQUEL/SEQUEL relations). Ordered from season 1.
+ */
+export interface AniListSeason {
+  id: number;
+  /** 1-based position in the chain. */
+  number: number;
+  title: string;
+  status: AniListMediaStatus;
+  /** Episodes the entry declares, when known. */
+  episodes?: number;
+  /** Next episode number while airing. */
+  nextEpisode?: number;
+  /** Partial premiere date as "YYYY-MM-DD", "YYYY-MM" or "YYYY". */
+  startDate?: string;
+}
+
 export interface AniListData {
   /** AniList Media id. */
   id: number;

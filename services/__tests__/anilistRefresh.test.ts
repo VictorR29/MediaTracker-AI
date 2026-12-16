@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { AniListAiringSnapshot, AniListData, MediaItem } from '../../types';
+import type { AniListAiringSnapshot, AniListData, AniListSeason, MediaItem } from '../../types';
 import type { AiringDetails, MatchResult } from '../anilistService';
 
 const fetchAiringSnapshots = vi.fn();
@@ -94,7 +94,7 @@ describe('refreshAniListMedia', () => {
 
     const result = await refreshAniListMedia(item);
 
-    expect(fetchAiringSnapshots).toHaveBeenCalledWith([42]);
+    expect(fetchAiringSnapshots).toHaveBeenCalledWith([42], { includeSeasons: true });
     expect(result.hasChanges).toBe(true);
     expect(result.updatedData.status).toBe('En emisión');
     expect(result.updatedData.genres).toEqual(['Action', 'Fantasy']);
@@ -236,6 +236,159 @@ describe('refreshAniListMedia', () => {
       const result = await refreshAniListMedia(item);
 
       expect(result.updatedData.totalContent).toBeUndefined();
+    });
+  });
+
+  describe('franchise season chain', () => {
+    const season = (
+      number: number,
+      status: AniListSeason['status'],
+      extra: Partial<AniListSeason> = {},
+    ): AniListSeason => ({ id: 100 + number, number, title: `Season ${number}`, status, ...extra });
+
+    const finishedAiring = makeAiring({
+      status: 'FINISHED',
+      isAiring: false,
+      nextEpisode: undefined,
+      totalEpisodes: 12,
+    });
+
+    it('rebuilds a one-season layout when AniList now links a second season', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([
+          [
+            42,
+            makeDetails({
+              snapshot: finishedAiring,
+              seasons: [season(1, 'FINISHED', { episodes: 12 }), season(2, 'FINISHED', { episodes: 24 })],
+            }),
+          ],
+        ]),
+      );
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporadas\n- Temporada 1: 12 Caps',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe(
+        '2 Temporadas\n- Temporada 1: 12 Caps\n- Temporada 2: 24 Caps',
+      );
+    });
+
+    it('shows airing and announced seasons of the chain', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([
+          [
+            42,
+            makeDetails({
+              snapshot: finishedAiring,
+              seasons: [
+                season(1, 'FINISHED', { episodes: 12 }),
+                season(2, 'RELEASING', { episodes: 24, nextEpisode: 5 }),
+                season(3, 'NOT_YET_RELEASED', { startDate: '2027-01-04' }),
+              ],
+            }),
+          ],
+        ]),
+      );
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporadas\n- Temporada 1: 12 Caps',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe(
+        [
+          '2 Temporadas',
+          '- Temporada 1: 12 Caps',
+          '- Temporada 2: 4/24 Caps (En emisión)',
+          'Temporada 3 Anunciada:',
+          '- Estreno: 2027-01-04',
+        ].join('\n'),
+      );
+    });
+
+    it('expands a one-line count into the season layout when the chain has several seasons', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([
+          [
+            42,
+            makeDetails({
+              snapshot: finishedAiring,
+              seasons: [season(1, 'FINISHED', { episodes: 12 }), season(2, 'FINISHED', { episodes: 12 })],
+            }),
+          ],
+        ]),
+      );
+      const item = makeItem({ anilist: makeAniList({ id: 42 }), totalContent: '12 episodios' });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe(
+        '2 Temporadas\n- Temporada 1: 12 Caps\n- Temporada 2: 12 Caps',
+      );
+    });
+
+    it('never rewrites custom structure text', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([
+          [
+            42,
+            makeDetails({
+              snapshot: finishedAiring,
+              seasons: [season(1, 'FINISHED', { episodes: 12 }), season(2, 'FINISHED', { episodes: 24 })],
+            }),
+          ],
+        ]),
+      );
+      const custom = 'Temporada 1: los 12 primeros\nTemporada 2: pendiente de ver';
+      const item = makeItem({ anilist: makeAniList({ id: 42 }), totalContent: custom });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBeUndefined();
+    });
+
+    it('takes the progress denominator from the current season of the chain', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([
+          [
+            42,
+            makeDetails({
+              snapshot: finishedAiring,
+              seasons: [season(1, 'FINISHED', { episodes: 12 }), season(2, 'FINISHED', { episodes: 24 })],
+            }),
+          ],
+        ]),
+      );
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '2 Temporadas\n- Temporada 1: 12 Caps\n- Temporada 2: 24 Caps',
+      });
+      item.trackingData = { ...item.trackingData, currentSeason: 2, totalSeasons: 2, totalEpisodesInSeason: 12 };
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedTracking).toEqual({ totalEpisodesInSeason: 24 });
+    });
+
+    it('falls back to the entry count when the chain cannot be resolved', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([[42, makeDetails({ snapshot: finishedAiring, seasons: null })]]),
+      );
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporadas\n- Temporada 1: 8 Caps',
+      });
+      item.trackingData = { ...item.trackingData, totalEpisodesInSeason: 8 };
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('1 Temporadas\n- Temporada 1: 12 Caps');
+      expect(result.updatedTracking).toEqual({ totalEpisodesInSeason: 12 });
     });
   });
 

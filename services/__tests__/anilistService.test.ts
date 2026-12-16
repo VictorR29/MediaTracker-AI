@@ -739,6 +739,138 @@ describe('fetchAiringSnapshots meta', () => {
   });
 });
 
+describe('fetchAiringSnapshots season chain', () => {
+  const nodeWithRelations = (id: number, edges: unknown[], overrides: Partial<MediaNodeFixture> = {}) => ({
+    ...mediaNode({ id, ...overrides }),
+    relations: { edges },
+  });
+
+  it('walks SEQUEL relations and orders the chain from season 1', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(
+          searchPayload([
+            nodeWithRelations(1, [
+              relationEdge(relationNode({ id: 2, status: 'FINISHED', episodes: 24, romaji: 'Show Season 2' })),
+            ]),
+          ]),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          searchPayload([
+            nodeWithRelations(2, [relationEdge(relationNode({ id: 1 }), 'PREQUEL')], { episodes: 24 }),
+          ]),
+        ),
+      );
+
+    const details = (await fetchAiringSnapshots([1], { includeSeasons: true })).get(1);
+
+    expect(details?.seasons).toHaveLength(2);
+    expect(details?.seasons?.[0]).toMatchObject({ id: 1, number: 1, episodes: 12, status: 'FINISHED' });
+    expect(details?.seasons?.[1]).toMatchObject({ id: 2, number: 2, episodes: 24, status: 'FINISHED' });
+  });
+
+  it('orders the chain when the linked entry is a later season', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(
+          searchPayload([
+            nodeWithRelations(2, [relationEdge(relationNode({ id: 1 }), 'PREQUEL')], {
+              romaji: 'Show Season 2',
+              episodes: 24,
+            }),
+          ]),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          searchPayload([
+            nodeWithRelations(1, [relationEdge(relationNode({ id: 2 }), 'SEQUEL')]),
+          ]),
+        ),
+      );
+
+    const seasons = (await fetchAiringSnapshots([2], { includeSeasons: true })).get(2)?.seasons;
+
+    expect(seasons?.map(season => season.id)).toEqual([1, 2]);
+    expect(seasons?.[1]?.number).toBe(2);
+  });
+
+  it('ignores movies, specials and other relations when walking the chain', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(
+          searchPayload([
+            nodeWithRelations(1, [
+              relationEdge(relationNode({ id: 9, format: 'MOVIE', episodes: 1 })),
+              relationEdge(relationNode({ id: 8, format: 'SPECIAL', episodes: 1 })),
+              relationEdge(relationNode({ id: 7, type: 'MANGA', format: 'MANGA' })),
+              relationEdge(relationNode({ id: 6, format: 'ONA', episodes: 1 }), 'PREQUEL'),
+              relationEdge(relationNode({ id: 2, format: 'TV', episodes: 12 }), 'SEQUEL'),
+            ]),
+          ]),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(searchPayload([nodeWithRelations(2, [relationEdge(relationNode({ id: 1 }), 'PREQUEL')])])),
+      );
+
+    const seasons = (await fetchAiringSnapshots([1], { includeSeasons: true })).get(1)?.seasons;
+
+    expect(seasons?.map(season => season.id)).toEqual([1, 2]);
+  });
+
+  it('returns null for a branched franchise instead of guessing a numbering', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(
+          searchPayload([
+            nodeWithRelations(1, [
+              relationEdge(relationNode({ id: 2 }), 'SEQUEL'),
+              relationEdge(relationNode({ id: 3 }), 'SEQUEL'),
+            ]),
+          ]),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(searchPayload([nodeWithRelations(2, []), nodeWithRelations(3, [])])),
+      );
+
+    const details = (await fetchAiringSnapshots([1], { includeSeasons: true })).get(1);
+
+    expect(details?.seasons).toBeNull();
+  });
+
+  it('keeps the snapshot and reports null when the chain lookup fails', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(
+          searchPayload([nodeWithRelations(1, [relationEdge(relationNode({ id: 2 }), 'SEQUEL')])]),
+        ),
+      )
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    const details = (await fetchAiringSnapshots([1], { includeSeasons: true })).get(1);
+
+    expect(details?.snapshot.status).toBe('FINISHED');
+    expect(details?.seasons).toBeNull();
+  });
+
+  it('does not walk relations unless seasons are requested', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        searchPayload([nodeWithRelations(1, [relationEdge(relationNode({ id: 2 }), 'SEQUEL')])]),
+      ),
+    );
+
+    const details = (await fetchAiringSnapshots([1])).get(1);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(details && 'seasons' in details).toBe(false);
+  });
+});
+
 describe('isAiringSnapshotFresh', () => {
   const snapshot = {
     status: 'RELEASING' as const,
