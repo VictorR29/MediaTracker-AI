@@ -744,6 +744,15 @@ const chainInfoFrom = (node: MediaNode | RelationNode, id: number): ChainNode =>
 const mergeChainNode = (chain: Map<number, ChainNode>, node: MediaNode): number[] => {
   const id = node.id;
   const info = chainInfoFrom(node, id);
+  // A node first seen as a relation target may already have inbound edges from
+  // its neighbors. AniList relations are normally reciprocal, but keeping the
+  // edges already discovered means a missing back-link cannot split the chain
+  // into disconnected roots.
+  const existing = chain.get(id);
+  if (existing) {
+    for (const prequelId of existing.prequels) info.prequels.add(prequelId);
+    for (const sequelId of existing.sequels) info.sequels.add(sequelId);
+  }
   const neighbors: number[] = [];
 
   for (const edge of node.relations?.edges ?? []) {

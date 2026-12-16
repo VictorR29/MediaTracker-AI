@@ -857,6 +857,23 @@ describe('fetchAiringSnapshots season chain', () => {
     expect(details?.seasons).toBeNull();
   });
 
+  it('keeps the chain when a fetched node omits its reciprocal link', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(
+          searchPayload([nodeWithRelations(1, [relationEdge(relationNode({ id: 2 }), 'SEQUEL')])]),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(searchPayload([nodeWithRelations(2, [])])),
+      );
+
+    const seasons = (await fetchAiringSnapshots([1], { includeSeasons: true })).get(1)?.seasons;
+
+    expect(seasons?.map(season => season.id)).toEqual([1, 2]);
+    expect(seasons?.map(season => season.number)).toEqual([1, 2]);
+  });
+
   it('does not walk relations unless seasons are requested', async () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse(

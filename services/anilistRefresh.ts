@@ -13,6 +13,7 @@ import {
   resolveAniListScope,
 } from './anilistService';
 import type { AiringDetails } from './anilistService';
+import { resolveSeasonCountSync } from './tvmazeService';
 
 export interface AniListRefresh {
   /** Only the fields the AniList snapshot owns, compared against current values. */
@@ -38,11 +39,28 @@ const sameList = (a: string[] | undefined, b: string[] | undefined): boolean => 
 /** "12 episodios", "179 Capítulos", "13 Caps": one number, one unit, one line. */
 const SIMPLE_COUNT_PATTERN = /^\s*\d+\s+(episodios?|caps?|capítulos?)\s*$/i;
 
+/** Payload of one season row: "12 Caps", "3/12 Caps (En emisión)", "5/? Caps". */
+const COUNT_BODY_PATTERN =
+  /^[ \t]*\d+(?:[ \t]*\/[ \t]*(?:\d+|\?))?[ \t]*(?:episodios?|caps?|capítulos?)(?:[ \t]*\(en emisión\))?[ \t]*$/i;
+
 /** "- Temporada 1: 12 Caps" or "- Temporada 2: 3/12 Caps (En emisión)". */
 const SEASON_ROW_PATTERN = /^(\s*-?\s*temporada\s+)(\d+)(\s*:\s*)(.+?)\s*$/i;
 
-/** "1 Temporadas", "2 Temporada": the header the app's own template writes. */
-const SEASON_HEADER_PATTERN = /^\s*(\d+)\s+temporadas?\s*$/i;
+/** "1 Temporadas", "2 Temporada:", "3 Temporadas:": the header the app writes. */
+const SEASON_HEADER_PATTERN = /^[ \t]*(\d+)[ \t]+temporadas?[ \t]*:?[ \t]*$/i;
+
+/**
+ * One-line season summary written by the older prompts and the data model:
+ * "3 Temporadas, 64 Caps", "1 Temporada · 12 Caps", "1 Temporada: 12 Caps".
+ */
+const SEASON_SUMMARY_PATTERN =
+  /^[ \t]*\d+[ \t]+temporadas?[ \t]*[,;·•\-–—]+[ \t]*\d+(?:[ \t]*\/[ \t]*(?:\d+|\?))?[ \t]*(?:episodios?|caps?|capítulos?)(?:[ \t]*\(en emisión\))?[ \t]*$/i;
+
+/** Prefix of a summary line: the season count and its separator. */
+const SEASON_SUMMARY_PREFIX_PATTERN = /^([ \t]*\d+[ \t]+temporadas?[ \t]*[,;·•\-–—]+[ \t]*)/i;
+
+/** Old templates appended lines such as "1 Película ('Mugen Train')". */
+const EXTRA_LINE_PATTERN = /^[ \t]*(?:[-•*][ \t]*)?\d*[ \t]*(?:pel[ií]culas?|ovas?|especial(?:es)?|pel[ií]s?)\b/i;
 
 const UNIT_WORD_PATTERN = /\b(episodios?|caps?|capítulos?)\b/i;
 
@@ -78,7 +96,12 @@ const formatChainSeasonCount = (season: AniListSeason, unit: string): string => 
  * layout the app already uses: released/airing seasons as rows, announced ones
  * as a separate block.
  */
-const formatSeasonChain = (seasons: AniListSeason[], unit: string): string => {
+const formatSeasonChain = (
+  seasons: AniListSeason[],
+  unit: string,
+  extras: string[] = [],
+  eol = '\n',
+): string => {
   const released = seasons.filter(season => season.status !== 'NOT_YET_RELEASED');
   const announced = seasons.filter(season => season.status === 'NOT_YET_RELEASED');
   const lines: string[] = [
@@ -91,8 +114,17 @@ const formatSeasonChain = (seasons: AniListSeason[], unit: string): string => {
     lines.push(`Temporada ${season.number} Anunciada:`);
     if (season.startDate) lines.push(`- Estreno: ${season.startDate}`);
   }
-  return lines.join('\n');
+  // Old app templates appended movies/OVAs after the rows; keep those notes
+  // instead of dropping them when the season rows are regenerated.
+  lines.push(...extras);
+  return lines.join(eol);
 };
+
+const extractExtraLines = (value: string | undefined): string[] =>
+  (value ?? '')
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => line.length > 0 && EXTRA_LINE_PATTERN.test(line));
 
 /**
  * True when `totalContent` is empty, a one-line count, or the app's own
@@ -103,24 +135,32 @@ const isOwnedSeasonLayout = (value: string | undefined): boolean => {
   const text = (value ?? '').trim();
   if (!text) return true;
   if (SIMPLE_COUNT_PATTERN.test(text)) return true;
+  if (SEASON_SUMMARY_PATTERN.test(text)) return true;
 
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   if (lines.length === 0) return true;
-  if (!SEASON_HEADER_PATTERN.test(lines[0])) return false;
 
-  let sawRow = false;
+  if (!SEASON_HEADER_PATTERN.test(lines[0])) {
+    // A lone headerless season-1 row that only holds a count is app-shaped
+    // too; several headerless rows are the user's own numbering and stay.
+    if (lines.length !== 1) return false;
+    const row = lines[0].match(SEASON_ROW_PATTERN);
+    if (!row || Number(row[2]) !== 1) return false;
+    return COUNT_BODY_PATTERN.test(row[4]);
+  }
+
   for (let index = 1; index < lines.length; index += 1) {
-    if (SEASON_ROW_PATTERN.test(lines[index])) {
-      sawRow = true;
-      continue;
-    }
+    if (SEASON_ROW_PATTERN.test(lines[index])) continue;
     if (ANNOUNCED_HEADER_PATTERN.test(lines[index])) {
       if (index + 1 < lines.length && PREMIERE_LINE_PATTERN.test(lines[index + 1])) index += 1;
       continue;
     }
+    if (EXTRA_LINE_PATTERN.test(lines[index])) continue;
     return false;
   }
-  return sawRow;
+  // Header-only ("1 Temporada") is a season count without notes: safe to
+  // regenerate as the full layout when AniList knows several seasons.
+  return true;
 };
 
 const structureUnit = (value: string | undefined, mediaType: AIWorkData['mediaType']): string => {
@@ -243,6 +283,28 @@ const structureForEntry = (
     return `${count.total} ${simple[1]}`;
   }
 
+  // Old one-line season summary ("1 Temporada, 26 Caps"): rewrite the count in
+  // place, keeping the wording and unit. A summary for several seasons cannot
+  // come from a single AniList entry, so it is preserved.
+  if (SEASON_SUMMARY_PATTERN.test(trimmed)) {
+    const claimedSeasons = trimmed.match(/^[ \t]*(\d+)[ \t]+temporadas?/i);
+    if (!claimedSeasons || Number(claimedSeasons[1]) !== 1) return undefined;
+    const unit = trimmed.match(UNIT_WORD_PATTERN)?.[1] ?? layoutUnit;
+    const prefix = trimmed.match(SEASON_SUMMARY_PREFIX_PATTERN)?.[1];
+    const value = formatCountValue(count, unit, watchedEpisodes);
+    if (!prefix || value === undefined) return undefined;
+    return `${prefix}${value}`;
+  }
+
+  // Header-only ("1 Temporada"): fill in the row with the count AniList knows.
+  const headerOnly = trimmed.match(SEASON_HEADER_PATTERN);
+  if (headerOnly) {
+    if (Number(headerOnly[1]) !== 1) return undefined;
+    const value = formatCountValue(count, layoutUnit, watchedEpisodes);
+    if (value === undefined) return undefined;
+    return `1 Temporadas\n- Temporada 1: ${value}`;
+  }
+
   const lines = text.split(/\r?\n/);
   const rows: Array<{ index: number; prefix: string; season: number; separator: string; body: string }> = [];
   let headerClaimsMoreSeasons = false;
@@ -350,11 +412,23 @@ export async function refreshAniListMedia(item: MediaItem): Promise<AniListRefre
   if (seasons) {
     // Only the app's own layout is regenerated; the user's custom text stays.
     if (isOwnedSeasonLayout(item.aiData.totalContent)) {
-      const structure = formatSeasonChain(seasons, structureUnit(item.aiData.totalContent, mediaType));
+      const current = item.aiData.totalContent ?? '';
+      const structure = formatSeasonChain(
+        seasons,
+        structureUnit(current, mediaType),
+        extractExtraLines(current),
+        current.includes('\r\n') ? '\r\n' : '\n',
+      );
       if (!sameText(structure, item.aiData.totalContent)) {
         updatedData.totalContent = structure;
       }
     }
+
+    // Same rule TVmaze uses for Series: adopt the factual season count only
+    // while every structural field still holds the brand-new-item default.
+    const releasedSeasons = seasons.filter(season => season.status !== 'NOT_YET_RELEASED').length;
+    const seasonSync = resolveSeasonCountSync(tracking, releasedSeasons);
+    if (seasonSync) Object.assign(updatedTracking, seasonSync);
   } else if (isSingleEntry(tracking)) {
     const count = countForEntry(details, mediaType);
     const structure = structureForEntry(
