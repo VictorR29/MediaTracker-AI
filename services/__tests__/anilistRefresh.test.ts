@@ -157,6 +157,88 @@ describe('refreshAniListMedia', () => {
     expect(result).toEqual({ updatedData: {}, hasChanges: false });
   });
 
+  describe('app season layout', () => {
+    const finished = (totalEpisodes: number) =>
+      makeDetails({
+        snapshot: makeAiring({ status: 'FINISHED', isAiring: false, nextEpisode: undefined, totalEpisodes }),
+      });
+
+    it('updates the season row of the app template in place', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, finished(24)]]));
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporadas\n- Temporada 1: 12 Caps',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('1 Temporadas\n- Temporada 1: 24 Caps');
+      expect(result.updatedTracking).toEqual({ totalEpisodesInSeason: 24 });
+    });
+
+    it('shows released/total in the season row while airing', async () => {
+      // Default snapshot: RELEASING, nextEpisode 5 -> 4 aired, totalEpisodes 12.
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, makeDetails()]]));
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporadas\n- Temporada 1: 3/12 Caps (En emisión)',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('1 Temporadas\n- Temporada 1: 4/12 Caps (En emisión)');
+    });
+
+    it('shows an unknown total while airing when AniList has no episode count', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([[42, makeDetails({ snapshot: makeAiring({ totalEpisodes: null, nextEpisode: 8 }) })]]),
+      );
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporadas\n- Temporada 1: 2/? Caps (En emisión)',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('1 Temporadas\n- Temporada 1: 7/? Caps (En emisión)');
+    });
+
+    it('keeps announced seasons and line endings', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, finished(24)]]));
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporadas\r\n- Temporada 1: 12 Caps\r\nTemporada 2 Anunciada:\r\n- Estreno: 2027',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe(
+        '1 Temporadas\r\n- Temporada 1: 24 Caps\r\nTemporada 2 Anunciada:\r\n- Estreno: 2027',
+      );
+    });
+
+    it('preserves a layout that describes several seasons even for a single-entry item', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, finished(24)]]));
+      const layout = '2 Temporadas\n- Temporada 1: 12 Caps\n- Temporada 2: 12 Caps';
+      const item = makeItem({ anilist: makeAniList({ id: 42 }), totalContent: layout });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBeUndefined();
+      expect(result.updatedTracking).toEqual({ totalEpisodesInSeason: 24 });
+    });
+
+    it('preserves a season row for another season', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, finished(24)]]));
+      const layout = '- Temporada 2: 12 Caps';
+      const item = makeItem({ anilist: makeAniList({ id: 42 }), totalContent: layout });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBeUndefined();
+    });
+  });
+
   describe('episode/chapter count', () => {
     it('fills an empty structure and the progress denominator for a single entry', async () => {
       fetchAiringSnapshots.mockResolvedValue(new Map([[42, makeDetails()]]));
@@ -226,15 +308,27 @@ describe('refreshAniListMedia', () => {
       expect(result.updatedTracking).toEqual({ totalEpisodesInSeason: 201 });
     });
 
-    it('invents no count when AniList reports none (ongoing work)', async () => {
+    it('invents no count when a finished entry reports no episodes', async () => {
       fetchAiringSnapshots.mockResolvedValue(
-        new Map([[42, makeDetails({ snapshot: makeAiring({ totalEpisodes: null }) })]]),
+        new Map([[42, makeDetails({ snapshot: makeAiring({ status: 'FINISHED', isAiring: false, nextEpisode: undefined, totalEpisodes: null }) })]]),
       );
       const item = makeItem({ anilist: makeAniList({ id: 42 }), totalContent: '' });
 
       const result = await refreshAniListMedia(item);
 
       expect(result.updatedData.totalContent).toBeUndefined();
+      expect(result.updatedTracking).toBeUndefined();
+    });
+
+    it('writes the aired count with an unknown total for an ongoing entry', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([[42, makeDetails({ snapshot: makeAiring({ totalEpisodes: null, nextEpisode: 5 }) })]]),
+      );
+      const item = makeItem({ anilist: makeAniList({ id: 42 }), totalContent: '' });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('4/? episodios (En emisión)');
       expect(result.updatedTracking).toBeUndefined();
     });
   });
