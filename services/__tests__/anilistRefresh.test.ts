@@ -515,7 +515,7 @@ describe('refreshAniListMedia', () => {
       expect(result.updatedTracking).toBeUndefined();
     });
 
-    it('leaves a completed work untouched when the chain reports more seasons', async () => {
+    it('moves a completed work to the new season when the chain reports one', async () => {
       fetchAiringSnapshots.mockResolvedValue(
         new Map([
           [
@@ -543,7 +543,13 @@ describe('refreshAniListMedia', () => {
 
       const result = await refreshAniListMedia(completed);
 
-      expect(result.updatedTracking).toBeUndefined();
+      expect(result.updatedTracking).toMatchObject({
+        totalSeasons: 2,
+        currentSeason: 2,
+        watchedEpisodes: 0,
+        accumulated_consumption: 12,
+        status: 'Sin empezar',
+      });
     });
 
     it('falls back to the entry count when the chain cannot be resolved', async () => {

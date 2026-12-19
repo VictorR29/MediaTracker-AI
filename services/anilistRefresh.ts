@@ -13,6 +13,7 @@ import {
   resolveAniListScope,
 } from './anilistService';
 import type { AiringDetails } from './anilistService';
+import { applySeasonCountChange } from './mediaItemOperations';
 
 export interface AniListRefresh {
   /** Only the fields the AniList snapshot owns, compared against current values. */
@@ -355,8 +356,25 @@ const resolveChainSeasonCountSync = (
   releasedSeasons: number,
 ): Partial<UserTrackingData> | null => {
   if (!Number.isFinite(releasedSeasons) || releasedSeasons <= 0) return null;
-  if (tracking.status === 'Completado') return null;
   if (releasedSeasons <= tracking.totalSeasons) return null;
+
+  // A completed work that gains a finished season follows the same rule as the
+  // manual season edit: commit the season just finished to history and move to
+  // the new one. Only raising the counter would leave a "Completado 1/2" card
+  // with no way to reach the new season.
+  if (tracking.status === 'Completado') {
+    const advanced = applySeasonCountChange(tracking, releasedSeasons);
+    const patch: Partial<UserTrackingData> = {};
+    if (advanced.totalSeasons !== tracking.totalSeasons) patch.totalSeasons = advanced.totalSeasons;
+    if (advanced.currentSeason !== tracking.currentSeason) patch.currentSeason = advanced.currentSeason;
+    if (advanced.watchedEpisodes !== tracking.watchedEpisodes) patch.watchedEpisodes = advanced.watchedEpisodes;
+    if (advanced.accumulated_consumption !== tracking.accumulated_consumption) {
+      patch.accumulated_consumption = advanced.accumulated_consumption;
+    }
+    if (advanced.status !== tracking.status) patch.status = advanced.status;
+    return Object.keys(patch).length > 0 ? patch : null;
+  }
+
   return { totalSeasons: releasedSeasons };
 };
 
