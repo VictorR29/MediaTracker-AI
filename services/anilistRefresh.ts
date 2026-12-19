@@ -36,12 +36,16 @@ const sameList = (a: string[] | undefined, b: string[] | undefined): boolean => 
   return left.length === right.length && left.every((value, index) => sameText(value, right[index]));
 };
 
-/** "12 episodios", "179 Capítulos", "13 Caps": one number, one unit, one line. */
-const SIMPLE_COUNT_PATTERN = /^\s*\d+\s+(episodios?|caps?|capítulos?)\s*$/i;
+/**
+ * "12 episodios", "179 Capítulos", "13 Caps", "5/? episodios (En emisión)":
+ * one number (or aired/total), one unit, one line.
+ */
+const SIMPLE_COUNT_PATTERN =
+  /^[ \t]*(\d+)(?:[ \t]*\/[ \t]*(\d+|\?))?[ \t]+(episodios?|caps?|capítulos?)(?:[ \t]*\((en emisión|en pausa|cancelada)\))?[ \t]*\.?[ \t]*$/i;
 
-/** Payload of one season row: "12 Caps", "3/12 Caps (En emisión)", "5/? Caps". */
+/** Payload of one season row: "12 Caps", "3/12 Caps (En emisión)", "5/? Caps", "? Caps". */
 const COUNT_BODY_PATTERN =
-  /^[ \t]*\d+(?:[ \t]*\/[ \t]*(?:\d+|\?))?[ \t]*(?:episodios?|caps?|capítulos?)(?:[ \t]*\(en emisión\))?[ \t]*$/i;
+  /^[ \t]*(?:\d+(?:[ \t]*\/[ \t]*(?:\d+|\?))?|\?)[ \t]*(?:episodios?|caps?|capítulos?)(?:[ \t]*\((?:en emisión|en pausa|cancelada)\))?[ \t]*\.?[ \t]*$/i;
 
 /** "- Temporada 1: 12 Caps" or "- Temporada 2: 3/12 Caps (En emisión)". */
 const SEASON_ROW_PATTERN = /^(\s*-?\s*temporada\s+)(\d+)(\s*:\s*)(.+?)\s*$/i;
@@ -51,13 +55,22 @@ const SEASON_HEADER_PATTERN = /^[ \t]*(\d+)[ \t]+temporadas?[ \t]*:?[ \t]*$/i;
 
 /**
  * One-line season summary written by the older prompts and the data model:
- * "3 Temporadas, 64 Caps", "1 Temporada · 12 Caps", "1 Temporada: 12 Caps".
+ * "3 Temporadas, 64 Caps", "1 Temporada · 12 Caps", "1 Temporada: 12 Caps",
+ * "1 Temporada de 12 episodios".
  */
 const SEASON_SUMMARY_PATTERN =
-  /^[ \t]*\d+[ \t]+temporadas?[ \t]*[,;·•\-–—]+[ \t]*\d+(?:[ \t]*\/[ \t]*(?:\d+|\?))?[ \t]*(?:episodios?|caps?|capítulos?)(?:[ \t]*\(en emisión\))?[ \t]*$/i;
+  /^[ \t]*(\d+)[ \t]+temporadas?[ \t]*(?:[,;·•\-–—:\/]+|[ \t]+(?:de|con)[ \t]+)[ \t]*\d+(?:[ \t]*\/[ \t]*(?:\d+|\?))?[ \t]*(?:episodios?|caps?|capítulos?)(?:[ \t]*\((?:en emisión|en pausa|cancelada)\))?[ \t]*\.?[ \t]*$/i;
 
 /** Prefix of a summary line: the season count and its separator. */
-const SEASON_SUMMARY_PREFIX_PATTERN = /^([ \t]*\d+[ \t]+temporadas?[ \t]*[,;·•\-–—]+[ \t]*)/i;
+const SEASON_SUMMARY_PREFIX_PATTERN =
+  /^([ \t]*\d+[ \t]+temporadas?[ \t]*(?:[,;·•\-–—:\/]+|[ \t]+(?:de|con)[ \t]+)[ \t]*)/i;
+
+/**
+ * Parenthesized one-season variant some prompts produced:
+ * "1 Temporada (12 episodios)" and "1 Temporada (4/12 Caps) (En emisión)".
+ */
+const SEASON_PAREN_PATTERN =
+  /^([ \t]*)(\d+)([ \t]+temporadas?[ \t]*\([ \t]*)(\d+(?:[ \t]*\/[ \t]*(?:\d+|\?))?[ \t]*(?:episodios?|caps?|capítulos?))([ \t]*\)[ \t]*)(?:[ \t]*\((?:en emisión|en pausa|cancelada)\))?[ \t]*$/i;
 
 /** Old templates appended lines such as "1 Película ('Mugen Train')". */
 const EXTRA_LINE_PATTERN = /^[ \t]*(?:[-•*][ \t]*)?\d*[ \t]*(?:pel[ií]culas?|ovas?|especial(?:es)?|pel[ií]s?)\b/i;
@@ -67,11 +80,15 @@ const EXTRA_LINE_PATTERN = /^[ \t]*(?:[-•*][ \t]*)?\d*[ \t]*(?:pel[ií]culas?|
  * "12 Episodios, 23-25 min por episodio".
  */
 const COUNT_WITH_NOTE_PATTERN =
-  /^([ \t]*)(\d+)([ \t]+(?:episodios?|caps?|capítulos?))([ \t]*[,;·•\-–—]+[ \t]*)(.+?)[ \t]*$/i;
+  /^([ \t]*)(\d+)([ \t]+(?:episodios?|caps?|capítulos?))([ \t]*[,;·•\-–—:]+[ \t]*)(.+?)[ \t]*$/i;
 
-/** Episode length note: "23-25 min por episodio", "Duración 24 min por capítulo". */
+/** Same legacy line but with the note parenthesized: "12 Episodios (23-25 min por episodio)". */
+const COUNT_WITH_PAREN_NOTE_PATTERN =
+  /^([ \t]*)(\d+)([ \t]+(?:episodios?|caps?|capítulos?))([ \t]*\([ \t]*)(.+?)([ \t]*\))[ \t]*\.?[ \t]*$/i;
+
+/** Episode length note: "23-25 min por episodio", "Duración 24 min por capítulo", "23 min c/u". */
 const DURATION_NOTE_PATTERN =
-  /^(?:duraci[oó]n[ \t]*[:·-]?[ \t]*)?\d+(?:[ \t]*(?:[-–—]|a)[ \t]*\d+)?[ \t]*(?:min(?:utos?)?|hs?|hrs?|horas?)\b.*\b(?:episodio|cap[ií]tulo)s?\b[ \t]*\.?[ \t]*$/i;
+  /^(?:duraci[oó]n[ \t]*[:·-]?[ \t]*)?\d+(?:[ \t]*(?:[-–—]|a)[ \t]*\d+)?[ \t]*(?:min(?:s|utos?)?|hs?|hrs?|horas?)\b(?:.*\b(?:episodio|cap[ií]tulo)s?\b.*|.*\b(?:c\/u|cada[ \t]+uno)\b.*|[ \t]*\.?[ \t]*)$/i;
 
 const UNIT_WORD_PATTERN = /\b(episodios?|caps?|capítulos?)\b/i;
 
@@ -149,6 +166,11 @@ const extractExtraLines = (value: string | undefined): string[] => {
       push(combined[5]);
       continue;
     }
+    const parenCombined = trimmed.match(COUNT_WITH_PAREN_NOTE_PATTERN);
+    if (parenCombined && DURATION_NOTE_PATTERN.test(parenCombined[5])) {
+      push(parenCombined[5]);
+      continue;
+    }
     if (DURATION_NOTE_PATTERN.test(trimmed)) {
       push(trimmed);
       continue;
@@ -166,11 +188,16 @@ const extractExtraLines = (value: string | undefined): string[] => {
  */
 const isOwnedSeasonLayout = (value: string | undefined): boolean => {
   const text = (value ?? '').trim();
-  if (!text) return true;
+  // "?" is the placeholder older Gemini responses wrote when the field was
+  // missing, so it means "nothing written by the user" just like empty.
+  if (!text || text === '?') return true;
   if (SIMPLE_COUNT_PATTERN.test(text)) return true;
   if (SEASON_SUMMARY_PATTERN.test(text)) return true;
+  if (SEASON_PAREN_PATTERN.test(text)) return true;
   const withNote = text.match(COUNT_WITH_NOTE_PATTERN);
   if (withNote && DURATION_NOTE_PATTERN.test(withNote[5])) return true;
+  const withParenNote = text.match(COUNT_WITH_PAREN_NOTE_PATTERN);
+  if (withParenNote && DURATION_NOTE_PATTERN.test(withParenNote[5])) return true;
 
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   if (lines.length === 0) return true;
@@ -185,7 +212,13 @@ const isOwnedSeasonLayout = (value: string | undefined): boolean => {
   }
 
   for (let index = 1; index < lines.length; index += 1) {
-    if (SEASON_ROW_PATTERN.test(lines[index])) continue;
+    const row = lines[index].match(SEASON_ROW_PATTERN);
+    if (row) {
+      // A row with free-form notes after the colon is the user's structure,
+      // not the app's count template.
+      if (!COUNT_BODY_PATTERN.test(row[4])) return false;
+      continue;
+    }
     if (ANNOUNCED_HEADER_PATTERN.test(lines[index])) {
       if (index + 1 < lines.length && PREMIERE_LINE_PATTERN.test(lines[index + 1])) index += 1;
       continue;
@@ -203,6 +236,19 @@ const structureUnit = (value: string | undefined, mediaType: AIWorkData['mediaTy
   const trimmed = (value ?? '').trim();
   const withNote = trimmed.match(COUNT_WITH_NOTE_PATTERN);
   if (withNote && DURATION_NOTE_PATTERN.test(withNote[5])) return withNote[3].trim();
+  const withParenNote = trimmed.match(COUNT_WITH_PAREN_NOTE_PATTERN);
+  if (withParenNote && DURATION_NOTE_PATTERN.test(withParenNote[5])) return withParenNote[3].trim();
+
+  // One-line counts and season summaries already carry the user's unit; keep
+  // it when the text is expanded into the vertical layout.
+  if (
+    SIMPLE_COUNT_PATTERN.test(trimmed) ||
+    SEASON_SUMMARY_PATTERN.test(trimmed) ||
+    SEASON_PAREN_PATTERN.test(trimmed)
+  ) {
+    const unit = trimmed.match(UNIT_WORD_PATTERN)?.[1];
+    if (unit) return unit;
+  }
 
   const lines = (value ?? '').split(/\r?\n/);
   for (const line of lines) {
@@ -266,15 +312,21 @@ const isSingleEntry = (tracking: UserTrackingData): boolean =>
  * templates use ("3/12 Caps (En emisión)"). Never returns a number below what
  * the user already logged, so a stale answer cannot make progress disappear.
  */
-const formatCountValue = (count: EntryCount, unit: string, watchedEpisodes: number): string | undefined => {
+const formatCountCore = (count: EntryCount, watchedEpisodes: number): string | undefined => {
   const hasTotal = count.total !== undefined && count.total >= watchedEpisodes;
   const hasAired =
     count.airing && count.aired !== undefined && count.aired >= watchedEpisodes;
 
-  if (hasTotal && hasAired) return `${count.aired}/${count.total} ${unit} (En emisión)`;
-  if (hasTotal) return count.airing ? `${count.total} ${unit} (En emisión)` : `${count.total} ${unit}`;
-  if (count.total === undefined && hasAired) return `${count.aired}/? ${unit} (En emisión)`;
+  if (hasTotal && hasAired) return `${count.aired}/${count.total}`;
+  if (hasTotal) return `${count.total}`;
+  if (count.total === undefined && hasAired) return `${count.aired}/?`;
   return undefined;
+};
+
+const formatCountValue = (count: EntryCount, unit: string, watchedEpisodes: number): string | undefined => {
+  const core = formatCountCore(count, watchedEpisodes);
+  if (core === undefined) return undefined;
+  return `${core} ${unit}${count.airing ? ' (En emisión)' : ''}`;
 };
 
 /**
@@ -303,10 +355,10 @@ const structureForEntry = (
   const plainUnit = chapters ? 'Capítulos' : 'episodios';
   const layoutUnit = chapters ? 'Capítulos' : 'Caps';
 
-  // Empty: write the same one-line count the app gives a fresh AniList item
-  // ("12 episodios"); an airing entry without a declared total only claims what
-  // has aired so far.
-  if (!trimmed) {
+  // Empty (or the legacy "?" placeholder): write the same one-line count the
+  // app gives a fresh AniList item ("12 episodios"); an airing entry without a
+  // declared total only claims what has aired so far.
+  if (!trimmed || trimmed === '?') {
     if (count.total !== undefined && count.total >= watchedEpisodes) {
       return `${count.total} ${plainUnit}`;
     }
@@ -323,25 +375,51 @@ const structureForEntry = (
     if (count.total === undefined || count.total < watchedEpisodes) return undefined;
     return `${withNote[1]}${count.total}${withNote[3]}${withNote[4]}${withNote[5].trim()}`;
   }
+  const withParenNote = trimmed.match(COUNT_WITH_PAREN_NOTE_PATTERN);
+  if (withParenNote && DURATION_NOTE_PATTERN.test(withParenNote[5])) {
+    if (count.total === undefined || count.total < watchedEpisodes) return undefined;
+    return `${withParenNote[1]}${count.total}${withParenNote[3]}${withParenNote[4]}${withParenNote[5].trim()}${withParenNote[6]}`;
+  }
 
-  // One-line count: keep the user's unit ("Caps" vs "episodios").
+  // One-line count: keep the user's unit ("Caps" vs "episodios"). When the
+  // line already carries an aired/total fraction or a status suffix, rewrite it
+  // with the same airing rules as a season row.
   const simple = trimmed.match(SIMPLE_COUNT_PATTERN);
   if (simple) {
+    const unit = simple[3];
+    if (simple[2] !== undefined || simple[4] !== undefined) {
+      const value = formatCountValue(count, unit, watchedEpisodes);
+      if (value === undefined) return undefined;
+      return value;
+    }
     if (count.total === undefined || count.total < watchedEpisodes) return undefined;
-    return `${count.total} ${simple[1]}`;
+    return `${count.total} ${unit}`;
   }
 
   // Old one-line season summary ("1 Temporada, 26 Caps"): rewrite the count in
   // place, keeping the wording and unit. A summary for several seasons cannot
   // come from a single AniList entry, so it is preserved.
-  if (SEASON_SUMMARY_PATTERN.test(trimmed)) {
-    const claimedSeasons = trimmed.match(/^[ \t]*(\d+)[ \t]+temporadas?/i);
-    if (!claimedSeasons || Number(claimedSeasons[1]) !== 1) return undefined;
+  const summary = trimmed.match(SEASON_SUMMARY_PATTERN);
+  if (summary) {
+    if (Number(summary[1]) !== 1) return undefined;
     const unit = trimmed.match(UNIT_WORD_PATTERN)?.[1] ?? layoutUnit;
     const prefix = trimmed.match(SEASON_SUMMARY_PREFIX_PATTERN)?.[1];
     const value = formatCountValue(count, unit, watchedEpisodes);
     if (!prefix || value === undefined) return undefined;
     return `${prefix}${value}`;
+  }
+
+  // Parenthesized one-season summary ("1 Temporada (12 episodios)"): fill the
+  // inner count in place and keep any airing suffix after the parenthesis.
+  const parenSummary = trimmed.match(SEASON_PAREN_PATTERN);
+  if (parenSummary) {
+    if (Number(parenSummary[2]) !== 1) return undefined;
+    const unit = parenSummary[4].match(UNIT_WORD_PATTERN)?.[1] ?? layoutUnit;
+    const core = formatCountCore(count, watchedEpisodes);
+    if (core === undefined) return undefined;
+    const close = parenSummary[5].trimEnd();
+    const status = count.airing ? ' (En emisión)' : '';
+    return `${parenSummary[1]}${parenSummary[2]}${parenSummary[3]}${core} ${unit}${close}${status}`;
   }
 
   // Header-only ("1 Temporada"): fill in the row with the count AniList knows.
@@ -379,6 +457,7 @@ const structureForEntry = (
   if (headerClaimsMoreSeasons || rows.length !== 1) return undefined;
   const row = rows[0];
   if (row.season !== 1) return undefined;
+  if (!COUNT_BODY_PATTERN.test(row.body)) return undefined;
 
   const unit = row.body.match(UNIT_WORD_PATTERN)?.[1] ?? layoutUnit;
   const value = formatCountValue(count, unit, watchedEpisodes);
@@ -396,8 +475,8 @@ const structureForEntry = (
  * logs any progress, this also raises the count for an in-progress work:
  * otherwise a show whose second season just finished keeps the stepper stuck
  * at "1/1" and the new season can never be reached. It only ever raises a
- * smaller count, never lowers a user-set larger count, and never touches a
- * completed work.
+ * smaller count and never lowers a user-set larger count; a completed work
+ * advances to the new season the same way a manual season-count edit does.
  */
 const resolveChainSeasonCountSync = (
   tracking: UserTrackingData,

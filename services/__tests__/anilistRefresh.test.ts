@@ -267,6 +267,103 @@ describe('refreshAniListMedia', () => {
 
       expect(result.updatedData.totalContent).toBe('24 Episodios, 23-25 min por episodio');
     });
+
+    it('updates a colon one-line season summary in place', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, finished(24)]]));
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporada: 12 Caps',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('1 Temporada: 24 Caps');
+    });
+
+    it('updates a "de" one-line season summary in place', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, finished(24)]]));
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporada de 12 episodios',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('1 Temporada de 24 episodios');
+    });
+
+    it('updates a parenthesized one-season summary in place', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, finished(24)]]));
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporada (12 episodios)',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('1 Temporada (24 episodios)');
+    });
+
+    it('adds the airing status to a parenthesized summary when the entry airs', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, makeDetails()]]));
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporada (12 episodios)',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe(
+        '1 Temporada (4/12 episodios) (En emisión)',
+      );
+    });
+
+    it('updates a one-line count that carries a fraction or airing status', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, makeDetails()]]));
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '5/? episodios (En emisión)',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('4/12 episodios (En emisión)');
+    });
+
+    it('drops a stale airing suffix from a one-line count when finished', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, finished(24)]]));
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '12 episodios (En emisión)',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('24 episodios');
+    });
+
+    it('updates a parenthesized duration note in place', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, finished(24)]]));
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '12 Episodios (23-25 min por episodio)',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe(
+        '24 Episodios (23-25 min por episodio)',
+      );
+    });
+
+    it('replaces the placeholder older Gemini responses wrote with "?"', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, finished(24)]]));
+      const item = makeItem({ anilist: makeAniList({ id: 42 }), totalContent: '?' });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('24 episodios');
+    });
   });
 
   describe('franchise season chain', () => {
@@ -406,7 +503,7 @@ describe('refreshAniListMedia', () => {
       const result = await refreshAniListMedia(item);
 
       expect(result.updatedData.totalContent).toBe(
-        '2 Temporadas\n- Temporada 1: 12 Caps\n- Temporada 2: 12 Caps',
+        '2 Temporadas\n- Temporada 1: 12 episodios\n- Temporada 2: 12 episodios',
       );
     });
 
@@ -423,6 +520,146 @@ describe('refreshAniListMedia', () => {
         ]),
       );
       const custom = 'Temporada 1: los 12 primeros\nTemporada 2: pendiente de ver';
+      const item = makeItem({ anilist: makeAniList({ id: 42 }), totalContent: custom });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBeUndefined();
+    });
+
+    it('rebuilds a colon summary keeping the user unit', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([
+          [
+            42,
+            makeDetails({
+              snapshot: finishedAiring,
+              seasons: [season(1, 'FINISHED', { episodes: 12 }), season(2, 'FINISHED', { episodes: 24 })],
+            }),
+          ],
+        ]),
+      );
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporada: 12 Episodios',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe(
+        '2 Temporadas\n- Temporada 1: 12 Episodios\n- Temporada 2: 24 Episodios',
+      );
+    });
+
+    it('rebuilds a parenthesized summary keeping the user unit', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([
+          [
+            42,
+            makeDetails({
+              snapshot: finishedAiring,
+              seasons: [season(1, 'FINISHED', { episodes: 12 }), season(2, 'FINISHED', { episodes: 24 })],
+            }),
+          ],
+        ]),
+      );
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporada (12 episodios)',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe(
+        '2 Temporadas\n- Temporada 1: 12 episodios\n- Temporada 2: 24 episodios',
+      );
+    });
+
+    it('keeps a parenthesized duration note when expanding the structure', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([
+          [
+            42,
+            makeDetails({
+              snapshot: finishedAiring,
+              seasons: [season(1, 'FINISHED', { episodes: 12 }), season(2, 'FINISHED', { episodes: 12 })],
+            }),
+          ],
+        ]),
+      );
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '12 Episodios (23-25 min por episodio)',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe(
+        '2 Temporadas\n- Temporada 1: 12 Episodios\n- Temporada 2: 12 Episodios\n23-25 min por episodio',
+      );
+    });
+
+    it('rebuilds the "?" placeholder into the chain layout', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([
+          [
+            42,
+            makeDetails({
+              snapshot: finishedAiring,
+              seasons: [season(1, 'FINISHED', { episodes: 12 }), season(2, 'FINISHED', { episodes: 24 })],
+            }),
+          ],
+        ]),
+      );
+      const item = makeItem({ anilist: makeAniList({ id: 42 }), totalContent: '?' });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe(
+        '2 Temporadas\n- Temporada 1: 12 Caps\n- Temporada 2: 24 Caps',
+      );
+    });
+
+    it('recognizes a lone row holding a paused count or an unknown count', async () => {
+      const details = makeDetails({
+        snapshot: finishedAiring,
+        seasons: [season(1, 'FINISHED', { episodes: 12 }), season(2, 'FINISHED', { episodes: 24 })],
+      });
+
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, details]]));
+      const paused = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '- Temporada 1: 12 Caps (En pausa)',
+      });
+      const pausedResult = await refreshAniListMedia(paused);
+      expect(pausedResult.updatedData.totalContent).toBe(
+        '2 Temporadas\n- Temporada 1: 12 Caps\n- Temporada 2: 24 Caps',
+      );
+
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, details]]));
+      const unknown = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '- Temporada 1: ? Caps',
+      });
+      const unknownResult = await refreshAniListMedia(unknown);
+      expect(unknownResult.updatedData.totalContent).toBe(
+        '2 Temporadas\n- Temporada 1: 12 Caps\n- Temporada 2: 24 Caps',
+      );
+    });
+
+    it('never rewrites a header layout whose rows carry custom notes', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([
+          [
+            42,
+            makeDetails({
+              snapshot: finishedAiring,
+              seasons: [season(1, 'FINISHED', { episodes: 12 }), season(2, 'FINISHED', { episodes: 24 })],
+            }),
+          ],
+        ]),
+      );
+      const custom = '2 Temporadas\n- Temporada 1: los primeros 12\n- Temporada 2: pendiente';
       const item = makeItem({ anilist: makeAniList({ id: 42 }), totalContent: custom });
 
       const result = await refreshAniListMedia(item);
@@ -696,6 +933,21 @@ describe('refreshAniListMedia', () => {
 
       expect(result.updatedData.totalContent).toBe('201 Capítulos');
       expect(result.updatedTracking).toEqual({ totalEpisodesInSeason: 201 });
+    });
+
+    it('rewrites a stale chapter count keeping the user unit', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([[42, makeDetails({ meta: { genres: [], tags: [], chapters: 201 } })]]),
+      );
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        mediaType: 'Manga',
+        totalContent: '150 Capítulos',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('201 Capítulos');
     });
 
     it('invents no count when a finished entry reports no episodes', async () => {
