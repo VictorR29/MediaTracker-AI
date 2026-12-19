@@ -255,6 +255,18 @@ describe('refreshAniListMedia', () => {
 
       expect(result.updatedData.totalContent).toBe('1 Temporadas\n- Temporada 1: 24 Caps');
     });
+
+    it('updates a legacy count with an episode-length note in place', async () => {
+      fetchAiringSnapshots.mockResolvedValue(new Map([[42, finished(24)]]));
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '12 Episodios, 23-25 min por episodio',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe('24 Episodios, 23-25 min por episodio');
+    });
   });
 
   describe('franchise season chain', () => {
@@ -269,6 +281,54 @@ describe('refreshAniListMedia', () => {
       isAiring: false,
       nextEpisode: undefined,
       totalEpisodes: 12,
+    });
+
+    it('rebuilds the legacy count+duration line into the season chain keeping the duration', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([
+          [
+            42,
+            makeDetails({
+              snapshot: finishedAiring,
+              seasons: [season(1, 'FINISHED', { episodes: 12 }), season(2, 'FINISHED', { episodes: 12 })],
+            }),
+          ],
+        ]),
+      );
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '12 Episodios, 23-25 min por episodio',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe(
+        '2 Temporadas\n- Temporada 1: 12 Episodios\n- Temporada 2: 12 Episodios\n23-25 min por episodio',
+      );
+    });
+
+    it('keeps the duration line when regenerating an already expanded chain', async () => {
+      fetchAiringSnapshots.mockResolvedValue(
+        new Map([
+          [
+            42,
+            makeDetails({
+              snapshot: finishedAiring,
+              seasons: [season(1, 'FINISHED', { episodes: 12 }), season(2, 'FINISHED', { episodes: 24 })],
+            }),
+          ],
+        ]),
+      );
+      const item = makeItem({
+        anilist: makeAniList({ id: 42 }),
+        totalContent: '1 Temporadas\n- Temporada 1: 12 Episodios\n23-25 min por episodio',
+      });
+
+      const result = await refreshAniListMedia(item);
+
+      expect(result.updatedData.totalContent).toBe(
+        '2 Temporadas\n- Temporada 1: 12 Episodios\n- Temporada 2: 24 Episodios\n23-25 min por episodio',
+      );
     });
 
     it('rebuilds a one-season layout when AniList now links a second season', async () => {

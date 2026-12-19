@@ -62,6 +62,17 @@ const SEASON_SUMMARY_PREFIX_PATTERN = /^([ \t]*\d+[ \t]+temporadas?[ \t]*[,;·�
 /** Old templates appended lines such as "1 Película ('Mugen Train')". */
 const EXTRA_LINE_PATTERN = /^[ \t]*(?:[-•*][ \t]*)?\d*[ \t]*(?:pel[ií]culas?|ovas?|especial(?:es)?|pel[ií]s?)\b/i;
 
+/**
+ * Legacy Gemini layout that packed the count and episode length in one line:
+ * "12 Episodios, 23-25 min por episodio".
+ */
+const COUNT_WITH_NOTE_PATTERN =
+  /^([ \t]*)(\d+)([ \t]+(?:episodios?|caps?|capítulos?))([ \t]*[,;·•\-–—]+[ \t]*)(.+?)[ \t]*$/i;
+
+/** Episode length note: "23-25 min por episodio", "Duración 24 min por capítulo". */
+const DURATION_NOTE_PATTERN =
+  /^(?:duraci[oó]n[ \t]*[:·-]?[ \t]*)?\d+(?:[ \t]*(?:[-–—]|a)[ \t]*\d+)?[ \t]*(?:min(?:utos?)?|hs?|hrs?|horas?)\b.*\b(?:episodio|cap[ií]tulo)s?\b[ \t]*\.?[ \t]*$/i;
+
 const UNIT_WORD_PATTERN = /\b(episodios?|caps?|capítulos?)\b/i;
 
 /** "Temporada 3 Anunciada:" block the app's template writes for future seasons. */
@@ -120,11 +131,33 @@ const formatSeasonChain = (
   return lines.join(eol);
 };
 
-const extractExtraLines = (value: string | undefined): string[] =>
-  (value ?? '')
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(line => line.length > 0 && EXTRA_LINE_PATTERN.test(line));
+const extractExtraLines = (value: string | undefined): string[] => {
+  const extras: string[] = [];
+  const push = (line: string): void => {
+    const trimmed = line.trim();
+    if (trimmed.length > 0 && !extras.includes(trimmed)) extras.push(trimmed);
+  };
+
+  for (const line of (value ?? '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+
+    // The duration note may be embedded in the legacy one-line count or sit on
+    // its own line after the season rows were generated once.
+    const combined = trimmed.match(COUNT_WITH_NOTE_PATTERN);
+    if (combined && DURATION_NOTE_PATTERN.test(combined[5])) {
+      push(combined[5]);
+      continue;
+    }
+    if (DURATION_NOTE_PATTERN.test(trimmed)) {
+      push(trimmed);
+      continue;
+    }
+    if (EXTRA_LINE_PATTERN.test(trimmed)) push(trimmed);
+  }
+
+  return extras;
+};
 
 /**
  * True when `totalContent` is empty, a one-line count, or the app's own
@@ -136,6 +169,8 @@ const isOwnedSeasonLayout = (value: string | undefined): boolean => {
   if (!text) return true;
   if (SIMPLE_COUNT_PATTERN.test(text)) return true;
   if (SEASON_SUMMARY_PATTERN.test(text)) return true;
+  const withNote = text.match(COUNT_WITH_NOTE_PATTERN);
+  if (withNote && DURATION_NOTE_PATTERN.test(withNote[5])) return true;
 
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   if (lines.length === 0) return true;
@@ -156,6 +191,7 @@ const isOwnedSeasonLayout = (value: string | undefined): boolean => {
       continue;
     }
     if (EXTRA_LINE_PATTERN.test(lines[index])) continue;
+    if (DURATION_NOTE_PATTERN.test(lines[index])) continue;
     return false;
   }
   // Header-only ("1 Temporada") is a season count without notes: safe to
@@ -164,6 +200,10 @@ const isOwnedSeasonLayout = (value: string | undefined): boolean => {
 };
 
 const structureUnit = (value: string | undefined, mediaType: AIWorkData['mediaType']): string => {
+  const trimmed = (value ?? '').trim();
+  const withNote = trimmed.match(COUNT_WITH_NOTE_PATTERN);
+  if (withNote && DURATION_NOTE_PATTERN.test(withNote[5])) return withNote[3].trim();
+
   const lines = (value ?? '').split(/\r?\n/);
   for (const line of lines) {
     const row = line.match(SEASON_ROW_PATTERN);
@@ -274,6 +314,14 @@ const structureForEntry = (
       return `${count.aired}/? ${plainUnit} (En emisión)`;
     }
     return undefined;
+  }
+
+  // Legacy one-line count plus episode length: rewrite only the number so the
+  // user's wording and the duration note stay ("12 Episodios, 23-25 min...").
+  const withNote = trimmed.match(COUNT_WITH_NOTE_PATTERN);
+  if (withNote && DURATION_NOTE_PATTERN.test(withNote[5])) {
+    if (count.total === undefined || count.total < watchedEpisodes) return undefined;
+    return `${withNote[1]}${count.total}${withNote[3]}${withNote[4]}${withNote[5].trim()}`;
   }
 
   // One-line count: keep the user's unit ("Caps" vs "episodios").
