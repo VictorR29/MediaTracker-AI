@@ -108,14 +108,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     <div>
       <ContextualGreeting userProfile={userProfile!} library={library} view={view} />
 
-      <LibraryFilters
-        filters={filters}
-        onChange={setFilters}
-        availableGenres={availableGenres}
-        availableTropes={availableTropes}
-        viewMode={libraryViewMode}
-        onToggleViewMode={toggleLibraryViewMode}
-      />
+      {/* Wishlist has no filters: its list is fixed to planned/returning works.
+          Rendering the shared filter bar there would show controls that do
+          nothing, so it is only mounted on the library view. */}
+      {view === 'library' && (
+        <LibraryFilters
+          filters={filters}
+          onChange={setFilters}
+          availableGenres={availableGenres}
+          availableTropes={availableTropes}
+          viewMode={libraryViewMode}
+          onToggleViewMode={toggleLibraryViewMode}
+        />
+      )}
 
       {libraryViewMode === 'catalog' && view === 'library' ? (
         <CatalogView
