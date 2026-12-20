@@ -21,6 +21,49 @@ interface SearchViewProps {
 
 const VARIANT_SUFFIXES = ['manhwa', 'webtoon', 'manga', String(new Date().getFullYear())];
 
+/**
+ * Medium the user is searching for. "Todo" keeps the previous behaviour: one
+ * query that lets AniList and Gemini decide. Picking a medium constrains both
+ * providers, which is what stops "Solo Leveling" from resolving to the manhwa
+ * when the anime is what the user wants.
+ */
+const SEARCH_TYPES = [
+  { id: 'Todo', label: 'Todo' },
+  { id: 'Anime', label: 'Anime' },
+  { id: 'Manga', label: 'Manga' },
+  { id: 'Manhwa', label: 'Manhwa' },
+  { id: 'Serie', label: 'Serie' },
+  { id: 'Pelicula', label: 'Película' },
+  { id: 'Libro', label: 'Libro' },
+  { id: 'Comic', label: 'Comic' },
+] as const;
+
+type SearchType = (typeof SEARCH_TYPES)[number]['id'];
+
+/** Gemini's wording for the medium; undefined lets it classify on its own. */
+const typeContextFor = (type: SearchType): string | undefined =>
+  type === 'Todo' ? undefined : type === 'Pelicula' ? 'Película' : type;
+
+/**
+ * Retry suffixes for the no-result state. Only media that AniList can answer
+ * get a meaningful suffix; a movie or a book search has nothing to retry, so
+ * the button is hidden instead of guessing.
+ */
+const variantSuffixesFor = (type: SearchType): string[] => {
+  switch (type) {
+    case 'Anime':
+      return ['anime'];
+    case 'Manga':
+      return ['manga'];
+    case 'Manhwa':
+      return ['manhwa', 'webtoon'];
+    case 'Todo':
+      return VARIANT_SUFFIXES;
+    default:
+      return [];
+  }
+};
+
 export const SearchView: React.FC<SearchViewProps> = ({ onOpenDetail, onSearchingChange }) => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -30,6 +73,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenDetail, onSearchin
   const { isManualTypeSelectorOpen, setManualTypeSelectorOpen } = useUIStore();
 
   const [isSearching, setIsSearching] = useState(false);
+  const [searchType, setSearchType] = useState<SearchType>('Todo');
   const [previewItem, setPreviewItem] = useState<MediaItem | null>(null);
   const [noResultBaseQuery, setNoResultBaseQuery] = useState<string | null>(null);
   const [variantIndex, setVariantIndex] = useState(0);
@@ -94,20 +138,40 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenDetail, onSearchin
    * AniList answers first: it is free, keyless and fresh for anime/manga/manhwa.
    * A miss (movies, books, shows, comics, or an obscure title) falls through to
    * Gemini, which still fills from model knowledge on the free tier.
+   *
+   * `type` narrows both providers. With a medium selected, Gemini is told which
+   * adaptation to describe, so a manga result never sneaks in for an anime
+   * search.
    */
-  const resolveSearch = useCallback(async (query: string): Promise<MediaItem | null> => {
+  const resolveSearch = useCallback(async (query: string, type: SearchType = 'Todo'): Promise<MediaItem | null> => {
     const apiKey = userProfile?.apiKey;
-    const fromAniList = await searchAniListMediaForAdd(query, { apiKey });
-    if (fromAniList) return fromAniList;
+    const searchesAniList =
+      type === 'Todo' || type === 'Anime' || type === 'Manga' || type === 'Manhwa' || type === 'Pelicula';
+
+    if (searchesAniList) {
+      const fromAniList = await searchAniListMediaForAdd(query, {
+        apiKey,
+        ...(type === 'Anime' ? { typeHint: 'Anime' as const } : {}),
+        ...(type === 'Manga' ? { typeHint: 'Manga' as const } : {}),
+        ...(type === 'Manhwa' ? { typeHint: 'Manhwa' as const } : {}),
+        ...(type === 'Pelicula' ? { onlyMovies: true } : {}),
+      });
+      if (fromAniList) return fromAniList;
+    }
 
     if (!apiKey) return null;
-    const data = await searchMediaInfo(query, apiKey);
+    const data = await searchMediaInfo(query, apiKey, typeContextFor(type));
     if (!data) return null;
 
     // The title-first pass missed (an alias or partial title) but Gemini
     // classified the work as animanga: look it up on AniList by the canonical
-    // title Gemini knows and keep its Spanish synopsis.
-    if (data.mediaType === 'Anime' || data.mediaType === 'Manga' || data.mediaType === 'Manhwa') {
+    // title Gemini knows and keep its Spanish synopsis. A medium the user chose
+    // explicitly is never overridden by Gemini's own classification.
+    const matchesChosenType = type === 'Todo' || type === data.mediaType;
+    if (
+      matchesChosenType &&
+      (data.mediaType === 'Anime' || data.mediaType === 'Manga' || data.mediaType === 'Manhwa')
+    ) {
       const titles = [data.title, data.originalTitle].filter(
         (value): value is string => typeof value === 'string' && value.trim().length > 0,
       );
@@ -141,7 +205,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenDetail, onSearchin
     setNoResultBaseQuery(null);
     setVariantIndex(0);
     try {
-      const item = await resolveSearch(query);
+      const item = await resolveSearch(query, searchType);
       if (!item) {
         if (!userProfile?.apiKey) {
           showToast("Configura tu API Key primero", "error");
@@ -155,16 +219,18 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenDetail, onSearchin
     } finally {
       updateSearching(false);
     }
-  }, [resolveSearch, userProfile?.apiKey, showToast, onSearchingChange]);
+  }, [resolveSearch, searchType, userProfile?.apiKey, showToast, onSearchingChange]);
 
   const handleRetryWithVariant = useCallback(async () => {
     if (!noResultBaseQuery) return;
-    const suffix = VARIANT_SUFFIXES[variantIndex % VARIANT_SUFFIXES.length];
-    setVariantIndex((variantIndex + 1) % VARIANT_SUFFIXES.length);
+    const suffixes = variantSuffixesFor(searchType);
+    if (suffixes.length === 0) return;
+    const suffix = suffixes[variantIndex % suffixes.length];
+    setVariantIndex((variantIndex + 1) % suffixes.length);
     updateSearching(true);
     setPreviewItem(null);
     try {
-      const item = await resolveSearch(`${noResultBaseQuery} ${suffix}`);
+      const item = await resolveSearch(`${noResultBaseQuery} ${suffix}`, searchType);
       if (!item) {
         return;
       }
@@ -174,7 +240,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenDetail, onSearchin
     } finally {
       updateSearching(false);
     }
-  }, [noResultBaseQuery, variantIndex, resolveSearch, onSearchingChange]);
+  }, [noResultBaseQuery, variantIndex, searchType, resolveSearch, onSearchingChange]);
 
   const handleAddFromSearch = useCallback(async (itemToAdd: MediaItem) => {
     const newItem: MediaItem = {
@@ -227,6 +293,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenDetail, onSearchin
   };
 
   const showNoResult = !previewItem && !!noResultBaseQuery;
+  const retrySuffixes = variantSuffixesFor(searchType);
 
   return (
     <>
@@ -243,6 +310,30 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenDetail, onSearchin
             isLoading={isSearching}
             placeholder="Ej: Solo Leveling, Inception, Breaking Bad..."
           />
+
+          {/* Medium chips. Optional on purpose: "Todo" keeps the old one-query
+              behaviour, while picking a medium stops a manga/manhwa adaptation
+              from winning an anime search. */}
+          <div className="mt-3 -mx-1 px-1 flex gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {SEARCH_TYPES.map(option => {
+              const active = searchType === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  onClick={() => setSearchType(option.id)}
+                  aria-pressed={active}
+                  className={`shrink-0 px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider transition-all active:scale-95 ${
+                    active
+                      ? 'bg-white text-zinc-900 shadow-lg'
+                      : 'bg-zinc-900/70 text-zinc-400 ring-1 ring-white/[0.06] hover:text-white hover:ring-white/[0.12]'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {previewItem ? (
@@ -284,14 +375,16 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenDetail, onSearchin
               Si es una obra coreana, china o japonesa, probá con su título original.
             </p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
-              <button
-                onClick={handleRetryWithVariant}
-                disabled={isSearching}
-                className="px-5 py-3 bg-white hover:bg-zinc-100 disabled:opacity-50 disabled:cursor-not-allowed text-zinc-900 font-bold rounded-full shadow-lg transition-all flex items-center justify-center gap-2 active:scale-[0.97]"
-              >
-                <RefreshCw className="w-4 h-4" />
-                Buscar variantes
-              </button>
+              {retrySuffixes.length > 0 && (
+                <button
+                  onClick={handleRetryWithVariant}
+                  disabled={isSearching}
+                  className="px-5 py-3 bg-white hover:bg-zinc-100 disabled:opacity-50 disabled:cursor-not-allowed text-zinc-900 font-bold rounded-full shadow-lg transition-all flex items-center justify-center gap-2 active:scale-[0.97]"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  Buscar variantes
+                </button>
+              )}
               <button
                 onClick={handleManualAdd}
                 className="px-5 py-3 bg-zinc-800/50 hover:bg-zinc-800 text-white rounded-full font-bold transition-all ring-1 ring-white/[0.06] hover:ring-white/[0.12] flex items-center justify-center gap-2 group"
@@ -300,9 +393,11 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenDetail, onSearchin
                 Agregar manualmente
               </button>
             </div>
-            <p className="text-zinc-500 text-xs mt-4">
-              Próxima búsqueda: "{noResultBaseQuery} {VARIANT_SUFFIXES[variantIndex % VARIANT_SUFFIXES.length]}"
-            </p>
+            {retrySuffixes.length > 0 && (
+              <p className="text-zinc-500 text-xs mt-4">
+                Próxima búsqueda: "{noResultBaseQuery} {retrySuffixes[variantIndex % retrySuffixes.length]}"
+              </p>
+            )}
           </div>
         ) : (
           <div className="mt-12 text-center border-t border-zinc-800 pt-8">

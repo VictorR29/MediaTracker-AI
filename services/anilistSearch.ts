@@ -53,6 +53,11 @@ export interface AniListAddSearchOptions {
    * side (ANIME vs MANGA) when the raw query was only an alias or partial title.
    */
   typeHint?: 'Anime' | 'Manga' | 'Manhwa';
+  /**
+   * The user asked for a movie. Only theatrical entries qualify, which is how
+   * an anime film is found without returning its parent TV series.
+   */
+  onlyMovies?: boolean;
   /** Translate the synopsis with the API key. Defaults to true when a key exists. */
   translate?: boolean;
 }
@@ -376,6 +381,8 @@ export async function searchAniListMediaForAdd(
   if (!parsed.search) return null;
 
   const scope = resolveScope(parsed, options.typeHint);
+  // MOVIE only exists under ANIME, so a movie search is always an anime lookup.
+  if (options.onlyMovies) scope.type = 'ANIME';
 
   let data: AddSearchPageResponse;
   try {
@@ -396,6 +403,7 @@ export async function searchAniListMediaForAdd(
   const media = data?.Page?.media ?? [];
   const ranked = media
     .filter(isUsable)
+    .filter(candidate => !options.onlyMovies || candidate.format === 'MOVIE')
     .map(candidate => ({ candidate, score: scoreAddCandidate(parsed.search, candidate) }))
     .filter(entry => entry.score >= MIN_MATCH_SCORE && popularityOf(entry.candidate) >= MIN_POPULARITY)
     .sort((a, b) => {

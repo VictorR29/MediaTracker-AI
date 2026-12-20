@@ -393,4 +393,34 @@ describe('searchAniListMediaForAdd', () => {
 
     expect(lastRequest().variables).toEqual({ search: 'Solo Leveling', perPage: 12, type: 'ANIME' });
   });
+
+  it('keeps only movies when the caller searches for a Pelicula', async () => {
+    postGraphQL.mockResolvedValue(
+      payload([
+        node({ id: 20, format: 'TV', popularity: 900_000 }),
+        node({
+          id: 21,
+          format: 'MOVIE',
+          english: 'Solo Leveling: ReAwakening',
+          romaji: 'Ore dake Level Up na Ken Movie',
+          episodes: null,
+          duration: 120,
+          popularity: 40_000,
+        }),
+      ]),
+    );
+
+    const item = await searchAniListMediaForAdd('Solo Leveling', { onlyMovies: true });
+
+    expect(item!.aiData.anilist).toBeUndefined();
+    expect(item!.aiData.mediaType).toBe('Pelicula');
+    expect(item!.aiData.totalContent).toBe('Duración 2h');
+    expect(lastRequest().variables).toEqual({ search: 'Solo Leveling', perPage: 12, type: 'ANIME' });
+  });
+
+  it('returns null when a movie-only search finds no movie', async () => {
+    postGraphQL.mockResolvedValue(payload([node({ id: 22, format: 'TV' })]));
+
+    expect(await searchAniListMediaForAdd('Solo Leveling', { onlyMovies: true })).toBeNull();
+  });
 });
